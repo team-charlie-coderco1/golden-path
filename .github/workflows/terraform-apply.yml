@@ -1,3 +1,28 @@
+# Usage example:
+# name: Deploy Platform
+# on:
+#   push:
+#     branches: [main]
+# jobs:
+#   deploy:
+#     permissions:
+#       contents: read
+#       id-token: write
+#       actions: read
+#       pull-requests: read
+#     uses: ./.github/workflows/terraform-apply.yml
+#     with:
+#       working-directory: terraform/platform
+#       terraform-version: "1.15.0"
+#     secrets:
+#       TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
+
+# Only terraform/platform is accepted as the working directory.
+# plan-run-id and plan-artifact-name are optional verification inputs,
+# not overrides for automatic plan selection.
+# The caller must be triggered by a push to main.
+# Use the same encryption key as the validation workflow.
+
 name: Terraform Apply
 
 on:
@@ -12,15 +37,28 @@ on:
   workflow_call:
     inputs:
       working-directory:
-        { type: string, default: "terraform/platform" }
+        description: "Terraform root directory. Only terraform/platform is permitted."
+        type: string
+        default: "terraform/platform"
+
       terraform-version:
-        { type: string, default: "1.15.0" }
+        description: "Terraform CLI version. Must match the version used to generate the approved plan."
+        type: string
+        default: "1.15.0"
+
       plan-run-id:
-        { type: string, required: false }
+        description: "Optional verification of the automatically discovered validation workflow run ID. Does not override plan selection."
+        type: string
+        required: false
+
       plan-artifact-name:
-        { type: string, required: false }
+        description: "Optional verification of the automatically discovered plan artifact name. Does not override artifact selection."
+        type: string
+        required: false
+
     secrets:
       TF_PLAN_ENCRYPTION_KEY:
+        description: "64-character hexadecimal encryption key used to decrypt the approved Terraform plan artifact."
         required: true
 
 permissions: {}
@@ -220,10 +258,15 @@ jobs:
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" \
             --jq '.object.sha')" == "$GITHUB_SHA" ]]
 
-          terraform apply -input=false -lock-timeout=5m \
+          terraform apply -input=false -no-color -lock-timeout=5m \
             "$RUNNER_TEMP/terraform-plan/tfplan" \
             > "$RUNNER_TEMP/terraform-apply.log" 2>&1 || {
               echo "::error::Terraform apply failed"
+
+              echo "Terraform error diagnostics:"
+              grep -Ei 'Error:|AccessDenied|UnauthorizedOperation|Forbidden|not authorized|permission denied' \
+                "$RUNNER_TEMP/terraform-apply.log" || true
+
               exit 1
             }
 
