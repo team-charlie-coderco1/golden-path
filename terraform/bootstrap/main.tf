@@ -43,8 +43,10 @@ locals {
   account_id = data.aws_caller_identity.current.account_id
   bucket_arn = aws_s3_bucket.state.arn
 
-  plan_role_arn  = "arn:aws:iam::${local.account_id}:role/team-charlie-terraform-plan"
-  apply_role_arn = "arn:aws:iam::${local.account_id}:role/team-charlie-terraform-apply"
+  plan_role_arn         = "arn:aws:iam::${local.account_id}:role/team-charlie-terraform-plan"
+  apply_role_arn        = "arn:aws:iam::${local.account_id}:role/team-charlie-terraform-apply"
+  destroy_plan_role_arn = "arn:aws:iam::${local.account_id}:role/team-charlie-terraform-destroy-plan"
+  destroy_role_arn      = "arn:aws:iam::${local.account_id}:role/team-charlie-terraform-destroy"
 
   # CHANGED: the "*" at the end matches any random hash AWS puts on the name.
   # If someone rebuilds the SSO permission set, the hash changes and the old
@@ -55,14 +57,23 @@ locals {
   authorised_roles = [
     local.plan_role_arn,
     local.apply_role_arn,
+    local.destroy_plan_role_arn,
+    local.destroy_role_arn,
     local.bootstrap_role_pattern,
   ]
 
-  # Only these can WRITE state files. The plan role is missing on purpose:
-  # plan can take a lock, but it must never change real state.
+  # Only these can WRITE state files. Plan roles can take locks,
+  # but must never change real state.
   state_write_roles = [
     local.apply_role_arn,
+    local.destroy_role_arn,
     local.bootstrap_role_pattern,
+  ]
+
+  # Destroy roles are restricted to the shared platform state.
+  destroy_roles = [
+    local.destroy_plan_role_arn,
+    local.destroy_role_arn,
   ]
 
   # CHANGED: patterns instead of a fixed list of keys.
@@ -173,7 +184,7 @@ resource "aws_s3_bucket_policy" "state" {
         }
       },
 
-      # Rule 2: only the three known roles may list the bucket.
+      # Rule 2: only authorised roles may list the bucket.
       # CHANGED: ArnNotLike (not ArnNotEquals) so the "*" pattern works.
       {
         Sid       = "DenyUnauthorisedListing"
@@ -189,7 +200,7 @@ resource "aws_s3_bucket_policy" "state" {
         }
       },
 
-      # Rule 3: only the three known roles may touch any file.
+      # Rule 3: only authorised roles may touch any file.
       {
         Sid       = "DenyUnauthorisedObjectAccess"
         Effect    = "Deny"
@@ -221,7 +232,8 @@ resource "aws_s3_bucket_policy" "state" {
         }
       },
 
-      # Rule 5: only apply and bootstrap may write platform/ and services/ state.
+      # Rule 5: only apply, destroy and bootstrap may write state,
+      # subject to the destroy role restrictions below.
       {
         Sid       = "DenyUnauthorisedStateWrite"
         Effect    = "Deny"
@@ -252,6 +264,66 @@ resource "aws_s3_bucket_policy" "state" {
           local.env_tfstate_arns,
           local.foundational_tfstate_arns
         )
+      },
+
+      # Rule 7: destroy roles cannot access state belonging to other roots.
+      {
+        Sid       = "RestrictDestroyRolesToPlatformState"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+
+        NotResource = [
+          local.bucket_arn,
+          "${local.bucket_arn}/platform/terraform.tfstate",
+          "${local.bucket_arn}/platform/terraform.tfstate.tflock",
+        ]
+
+        Condition = {
+          ArnEquals = {
+            "aws:PrincipalArn" = local.destroy_roles
+          }
+        }
+      },
+
+      # Rule 8: destroy roles cannot list state outside the platform prefix.
+      {
+        Sid       = "RestrictDestroyRoleListing"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:ListBucket", "s3:ListBucketVersions"]
+        Resource  = local.bucket_arn
+
+        Condition = {
+          ArnEquals = {
+            "aws:PrincipalArn" = local.destroy_roles
+          }
+
+          StringNotLike = {
+            "s3:prefix" = ["platform/*"]
+          }
+        }
+      },
+
+      # Rule 9: destroy roles cannot modify the state bucket itself.
+      {
+        Sid       = "ProtectStateBucketFromDestroyRoles"
+        Effect    = "Deny"
+        Principal = "*"
+
+        NotAction = [
+          "s3:ListBucket",
+          "s3:ListBucketVersions",
+          "s3:GetBucketLocation",
+        ]
+
+        Resource = local.bucket_arn
+
+        Condition = {
+          ArnEquals = {
+            "aws:PrincipalArn" = local.destroy_roles
+          }
+        }
       }
     ]
   })
@@ -263,4 +335,3 @@ resource "aws_s3_bucket_policy" "state" {
 # create an image repository for a new service without a person running
 # Terraform, which breaks the "no tickets" goal. Each service creates its own
 # repo from terraform/services/<name>, using the modules/ecr module.
-
