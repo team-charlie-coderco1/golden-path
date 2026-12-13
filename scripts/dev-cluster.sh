@@ -35,7 +35,7 @@ kubectl --context "$CONTEXT" create namespace argocd \
 # Install Argo CD
 kubectl --context "$CONTEXT" apply -n argocd \
   --server-side --force-conflicts \
-  -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+  -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.2.0/manifests/install.yaml
 
 # Wait for Argo CD deployments to become available
 kubectl --context "$CONTEXT" wait -n argocd \

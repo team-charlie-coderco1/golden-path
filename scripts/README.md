@@ -48,6 +48,8 @@ The script automatically:
 - Waits for Argo CD deployments and pods to become ready.
 - Displays all Kubernetes pods.
 
+**Argo CD version:** The setup script installs Argo CD v3.2.0 using a pinned release manifest. This ensures the same Argo CD version is used each time the environment is created, improving reproducibility.
+
 ## Verify the Installation
 
 Check that the cluster exists:
