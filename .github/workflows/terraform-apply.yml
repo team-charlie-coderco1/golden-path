@@ -1,0 +1,278 @@
+# Usage example:
+# name: Deploy Platform
+# on:
+#   push:
+#     branches: [main]
+# jobs:
+#   deploy:
+#     permissions:
+#       contents: read
+#       id-token: write
+#       actions: read
+#       pull-requests: read
+#     uses: ./.github/workflows/terraform-apply.yml
+#     with:
+#       working-directory: terraform/platform
+#       terraform-version: "1.15.0"
+#     secrets:
+#       TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
+
+# Only terraform/platform is accepted as the working directory.
+# plan-run-id and plan-artifact-name are optional verification inputs,
+# not overrides for automatic plan selection.
+# The caller must be triggered by a push to main.
+# Use the same encryption key as the validation workflow.
+
+name: Terraform Apply
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "terraform/platform/**"
+      - "terraform/modules/**"
+      - ".github/workflows/terraform-apply.yml"
+      - ".github/workflows/terraform-validation.yml"
+
+  workflow_call:
+    inputs:
+      working-directory:
+        description: "Terraform root directory. Only terraform/platform is permitted."
+        type: string
+        default: "terraform/platform"
+
+      terraform-version:
+        description: "Terraform CLI version. Must match the version used to generate the approved plan."
+        type: string
+        default: "1.15.0"
+
+      plan-run-id:
+        description: "Optional verification of the automatically discovered validation workflow run ID. Does not override plan selection."
+        type: string
+        required: false
+
+      plan-artifact-name:
+        description: "Optional verification of the automatically discovered plan artifact name. Does not override artifact selection."
+        type: string
+        required: false
+
+    secrets:
+      TF_PLAN_ENCRYPTION_KEY:
+        description: "64-character hexadecimal encryption key used to decrypt the approved Terraform plan artifact."
+        required: true
+
+permissions: {}
+
+jobs:
+  apply:
+    name: Terraform Apply
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+      pull-requests: read
+
+    concurrency:
+      group: terraform-platform-state
+      cancel-in-progress: false
+
+    env:
+      WORKING_DIRECTORY: ${{ inputs.working-directory || 'terraform/platform' }}
+      TERRAFORM_VERSION: ${{ inputs.terraform-version || '1.15.0' }}
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: terraform/platform
+
+    steps:
+      - name: Verify authorised configuration
+        working-directory: .
+        run: test "$WORKING_DIRECTORY" = "terraform/platform"
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Verify approval and locate plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_RUN: ${{ inputs.plan-run-id }}
+          REQUESTED_ARTIFACT: ${{ inputs.plan-artifact-name }}
+        run: |
+          set -euo pipefail
+          REPO="repos/$GITHUB_REPOSITORY"
+
+          PR=$(gh api --paginate "$REPO/commits/$GITHUB_SHA/pulls" |
+            jq -sce '[.[][] | select(
+              .merged_at != null and .base.ref == "main" and
+              .merge_commit_sha == env.GITHUB_SHA and
+              .head.repo.full_name == env.GITHUB_REPOSITORY
+            )] | select(length == 1) | .[0]')
+
+          PR_NUMBER=$(jq -r '.number' <<< "$PR")
+          HEAD_SHA=$(jq -r '.head.sha' <<< "$PR")
+          PR_AUTHOR=$(jq -r '.user.login' <<< "$PR")
+          export PR_NUMBER HEAD_SHA PR_AUTHOR
+
+          gh api --paginate "$REPO/pulls/$PR_NUMBER/reviews" |
+            jq -se 'add | map(select(
+              .state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
+            )) | group_by(.user.login) | map(sort_by(.id) | last) |
+            any(.state == "APPROVED" and .user.login != env.PR_AUTHOR and
+              .commit_id == env.HEAD_SHA and
+              (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))
+            )' > /dev/null
+
+          RUN=$(gh api --paginate --method GET \
+            "$REPO/actions/workflows/terraform-validation.yml/runs" \
+            -f event=pull_request -f head_sha="$HEAD_SHA" -f per_page=100 |
+            jq -sce '[.[].workflow_runs[] | select(
+              .head_sha == env.HEAD_SHA and
+              .head_repository.full_name == env.GITHUB_REPOSITORY and
+              any(.pull_requests[]?;
+                (.number | tostring) == env.PR_NUMBER and .base.ref == "main")
+            )] | sort_by(.created_at, .id) | last |
+            select(.status == "completed" and .conclusion == "success")')
+
+          RUN_ID=$(jq -r '.id' <<< "$RUN")
+          ATTEMPT=$(jq -r '.run_attempt' <<< "$RUN")
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$ATTEMPT" =~ ^[0-9]+$ ]]
+          ARTIFACT="terraform-plan-$RUN_ID-$ATTEMPT"
+
+          [[ -z "$REQUESTED_RUN" || "$REQUESTED_RUN" == "$RUN_ID" ]]
+          [[ -z "$REQUESTED_ARTIFACT" || "$REQUESTED_ARTIFACT" == "$ARTIFACT" ]]
+
+          gh api --paginate "$REPO/actions/runs/$RUN_ID/artifacts" |
+            jq -se --arg name "$ARTIFACT" '[.[].artifacts[] | select(
+              .name == $name and .expired == false and .size_in_bytes > 0
+            )] | length == 1' > /dev/null
+
+          [[ "$(gh api "$REPO/git/ref/heads/main" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+
+          {
+            echo "PR_NUMBER=$PR_NUMBER"
+            echo "HEAD_SHA=$HEAD_SHA"
+            echo "PLAN_RUN_ID=$RUN_ID"
+            echo "PLAN_RUN_ATTEMPT=$ATTEMPT"
+            echo "PLAN_ARTIFACT=$ARTIFACT"
+          } >> "$GITHUB_ENV"
+
+      - name: Download, decrypt and verify plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
+          BASE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$TF_PLAN_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]
+
+          PLAN_DIR="$RUNNER_TEMP/terraform-plan"
+          mkdir -p "$PLAN_DIR"
+
+          gh run download "$PLAN_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "$PLAN_ARTIFACT" --dir "$PLAN_DIR"
+
+          test -s "$PLAN_DIR/terraform-plan.tar.gz.gpg"
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+
+          printf '%s\n' "$TF_PLAN_ENCRYPTION_KEY" |
+            gpg --batch --yes --no-symkey-cache --pinentry-mode loopback \
+              --passphrase-fd 0 --output "$PLAN_DIR/plan.tar.gz" \
+              --decrypt "$PLAN_DIR/terraform-plan.tar.gz.gpg"
+
+          python3 - "$PLAN_DIR" <<'PY'
+          import pathlib, shutil, sys, tarfile
+          directory = pathlib.Path(sys.argv[1])
+          with tarfile.open(directory / "plan.tar.gz", "r:gz") as archive:
+              members = archive.getmembers()
+              if len(members) != 2 or {m.name for m in members} != {"tfplan", "metadata.json"}:
+                  raise SystemExit("Unexpected archive contents")
+              for member in members:
+                  if not member.isfile():
+                      raise SystemExit("Invalid archive member")
+                  with archive.extractfile(member) as source, (directory / member.name).open("xb") as target:
+                      shutil.copyfileobj(source, target)
+          PY
+
+          test -s "$PLAN_DIR/tfplan"
+          test -s "$PLAN_DIR/metadata.json"
+          rm -f "$PLAN_DIR/plan.tar.gz" "$PLAN_DIR/terraform-plan.tar.gz.gpg"
+
+          export TREE_SHA PLAN_SHA ACTUAL_VERSION
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          PLAN_SHA=$(sha256sum "$PLAN_DIR/tfplan" | awk '{print $1}')
+          ACTUAL_VERSION=$(terraform version -json | jq -r '.terraform_version')
+
+          [[ "$ACTUAL_VERSION" == "$TERRAFORM_VERSION" ]]
+
+          jq -e '
+            .tree_sha == env.TREE_SHA and
+            .terraform_version == env.ACTUAL_VERSION and
+            .working_directory == env.WORKING_DIRECTORY and
+            .plan_sha256 == env.PLAN_SHA and
+            (.run_id | tostring) == env.PLAN_RUN_ID and
+            (.run_attempt | tostring) == env.PLAN_RUN_ATTEMPT and
+            .repository == env.GITHUB_REPOSITORY and
+            (.pr_number | tostring) == env.PR_NUMBER and
+            .head_sha == env.HEAD_SHA and .base_sha == env.BASE_SHA
+          ' "$PLAN_DIR/metadata.json" > /dev/null || {
+            echo "::error::Terraform plan is stale or mismatched"
+            exit 1
+          }
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/team-charlie-terraform-apply
+          aws-region: eu-west-2
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          role-session-name: terraform-apply-${{ github.run_id }}
+
+      - name: Initialise and validate Terraform
+        run: |
+          aws sts get-caller-identity
+          terraform init -input=false -reconfigure -lockfile=readonly
+          terraform validate
+
+      - name: Apply approved Terraform plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" \
+            --jq '.object.sha')" == "$GITHUB_SHA" ]]
+
+          terraform apply -input=false -no-color -lock-timeout=5m \
+            "$RUNNER_TEMP/terraform-plan/tfplan" \
+            > "$RUNNER_TEMP/terraform-apply.log" 2>&1 || {
+              echo "::error::Terraform apply failed"
+
+              echo "Terraform error diagnostics:"
+              grep -Ei 'Error:|AccessDenied|UnauthorizedOperation|Forbidden|not authorized|permission denied' \
+                "$RUNNER_TEMP/terraform-apply.log" || true
+
+              exit 1
+            }
+
+          echo "Terraform apply completed successfully" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up
+        if: always()
+        working-directory: .
+        run: rm -rf "$RUNNER_TEMP/terraform-plan" "$RUNNER_TEMP/terraform-apply.log"

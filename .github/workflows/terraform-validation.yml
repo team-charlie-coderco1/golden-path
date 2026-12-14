@@ -24,6 +24,10 @@ on:
         description: "Authorised EKS public access CIDRs"
         required: false
 
+      TF_PLAN_ENCRYPTION_KEY:
+        description: "Terraform plan artifact encryption key"
+        required: false
+
     outputs:
       plan-summary:
         description: "Sanitised Terraform plan summary"
@@ -75,7 +79,7 @@ jobs:
         run: terraform fmt -check -recursive
 
       - name: Initialise Terraform without backend
-        run: terraform init -backend=false -input=false
+        run: terraform init -backend=false -input=false -lockfile=readonly
 
       - name: Validate Terraform configuration
         run: terraform validate
@@ -105,13 +109,18 @@ jobs:
           role-session-name: terraform-plan-${{ github.run_id }}
 
       - name: Initialise Terraform remote backend
-        run: terraform init -input=false -reconfigure
+        run: terraform init -input=false -reconfigure -lockfile=readonly
 
       - name: Generate Terraform plan
         env:
           TF_VAR_public_access_cidrs: ${{ secrets.PUBLIC_ACCESS_CIDRS }}
         run: |
-          if ! terraform plan -input=false -out=tfplan > "$RUNNER_TEMP/terraform-plan.log" 2>&1; then
+          if ! terraform plan \
+            -input=false \
+            -lock-timeout=5m \
+            -out=tfplan \
+            > "$RUNNER_TEMP/terraform-plan.log" 2>&1; then
+
             echo "::error::Terraform planning failed"
             exit 1
           fi
@@ -143,9 +152,105 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Generate Terraform plan metadata
+        if: github.event.pull_request.base.ref == 'main' && (inputs.working-directory || 'terraform/platform') == 'terraform/platform'
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory || 'terraform/platform' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          PLAN_SHA=$(sha256sum tfplan | awk '{print $1}')
+          TERRAFORM_VERSION=$(terraform version -json | jq -r '.terraform_version')
+
+          jq -n \
+            --arg tree "$TREE_SHA" \
+            --arg version "$TERRAFORM_VERSION" \
+            --arg directory "$WORKING_DIRECTORY" \
+            --arg checksum "$PLAN_SHA" \
+            --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg pr_number "$PR_NUMBER" \
+            --arg head_sha "$PR_HEAD_SHA" \
+            --arg base_sha "$PR_BASE_SHA" \
+            '{
+              tree_sha: $tree,
+              terraform_version: $version,
+              working_directory: $directory,
+              plan_sha256: $checksum,
+              run_id: $run_id,
+              run_attempt: $run_attempt,
+              repository: $repository,
+              pr_number: $pr_number,
+              head_sha: $head_sha,
+              base_sha: $base_sha
+            }' > metadata.json
+
+      - name: Encrypt Terraform plan artifact
+        if: github.event.pull_request.base.ref == 'main' && (inputs.working-directory || 'terraform/platform') == 'terraform/platform'
+        env:
+          TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          if [[ ! "$TF_PLAN_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]; then
+            echo "::error::Terraform plan encryption key is missing or invalid"
+            exit 1
+          fi
+
+          command -v gpg > /dev/null
+
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+
+          tar -czf terraform-plan.tar.gz tfplan metadata.json
+
+          printf '%s\n' "$TF_PLAN_ENCRYPTION_KEY" |
+            gpg \
+              --batch \
+              --yes \
+              --no-symkey-cache \
+              --pinentry-mode loopback \
+              --passphrase-fd 0 \
+              --symmetric \
+              --cipher-algo AES256 \
+              --s2k-mode 3 \
+              --s2k-digest-algo SHA256 \
+              --force-mdc \
+              --output terraform-plan.tar.gz.gpg \
+              terraform-plan.tar.gz
+
+          test -s terraform-plan.tar.gz.gpg
+
+          rm -f terraform-plan.tar.gz tfplan metadata.json
+
+          echo "Terraform plan artifact encrypted successfully"
+
+      - name: Upload encrypted Terraform plan artifact
+        if: github.event.pull_request.base.ref == 'main' && (inputs.working-directory || 'terraform/platform') == 'terraform/platform'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: terraform-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: terraform/platform/terraform-plan.tar.gz.gpg
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
       - name: Clean up Terraform plan
         if: always()
-        run: rm -f tfplan "$RUNNER_TEMP/terraform-plan.log"
+        run: |
+          rm -f tfplan metadata.json
+          rm -f terraform-plan.tar.gz
+          rm -f terraform-plan.tar.gz.gpg
+          rm -f "$RUNNER_TEMP/terraform-plan.log"
 
   publish-plan:
     name: Publish Terraform Plan
