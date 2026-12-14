@@ -1,0 +1,87 @@
+name: Validate Service Request
+
+on:
+  workflow_dispatch:
+    inputs:
+      service_name:
+        description: "Name of the new service"
+        required: true
+        type: string
+
+      team:
+        description: "Owning squad"
+        required: true
+        type: choice
+        options:
+          - links
+          - analytics
+          - accounts
+          - growth
+          - integrations
+          - mobile
+
+      language:
+        description: "Application programming language"
+        required: true
+        type: choice
+        options:
+          - python
+          - go
+
+      service_type:
+        description: "Application workload type"
+        required: true
+        type: choice
+        options:
+          - http
+          - worker
+
+      description:
+        description: "Brief description of the service"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate onboarding request
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify trusted branch
+        env:
+          REQUEST_REF: ${{ github.ref }}
+        run: |
+          if [[ "$REQUEST_REF" != "refs/heads/main" ]]; then
+            echo "Service requests must run from main."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Validate service request
+        env:
+          SERVICE_NAME: ${{ inputs.service_name }}
+          TEAM: ${{ inputs.team }}
+          LANGUAGE: ${{ inputs.language }}
+          SERVICE_TYPE: ${{ inputs.service_type }}
+          DESCRIPTION: ${{ inputs.description }}
+          REQUESTER: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          if [[ "$REQUESTER" != "$TRIGGERING_ACTOR" ]]; then
+            echo "Submit a new request instead of rerunning another user's request."
+            exit 1
+          fi
+
+          python3 scripts/onboarding/validate_request.py \
+            --service-name="$SERVICE_NAME" \
+            --team="$TEAM" \
+            --language="$LANGUAGE" \
+            --service-type="$SERVICE_TYPE" \
+            --description="$DESCRIPTION" \
+            --requester="$REQUESTER"
