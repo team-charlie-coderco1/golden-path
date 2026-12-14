@@ -127,3 +127,80 @@ while that artifact remains available.
 
 If the image was already pushed to immutable ECR before
 a later step failed, rerun all jobs to generate a new tag.
+
+## Service repository usage
+
+Create `.github/workflows/build.yml` in the service
+repository:
+
+```yaml
+name: Build and Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    permissions:
+      contents: read
+      id-token: write
+
+    uses: yassinsuleiman/golden-path/.github/workflows/build-and-push.yml@v1
+
+    with:
+      ecr-repository: ${{ vars.ECR_REPOSITORY }}
+      aws-role-arn: ${{ vars.ECR_PUBLISH_ROLE_ARN }}
+      aws-account-id: ${{ vars.AWS_ACCOUNT_ID }}
+```
+
+Configure the following GitHub Actions repository variables:
+
+| Variable | Description |
+|---|---|
+| ECR_REPOSITORY | Provisioned service ECR repository name |
+| ECR_PUBLISH_ROLE_ARN | Dedicated service publishing role ARN |
+| AWS_ACCOUNT_ID | Target AWS account ID |
+
+The example assumes the reusable workflow has been released
+under the v1 tag. Until that release exists, use an approved
+full commit SHA containing the workflow.
+
+The central repository must also permit reusable workflow
+access from the calling service repository.
+
+Downstream jobs can consume the immutable image reference
+using `${{ needs.build.outputs.image-reference }}` after
+declaring `needs: build`.
+
+## Current validation status
+
+Completed:
+
+- Workflow syntax validation using actionlint.
+- Full commit SHA pinning verification for all external actions.
+- Local Linux AMD64 Go container build and execution.
+- HTTP 200 responses from health and readiness endpoints.
+- Non-root container execution verification.
+- Architecture compatibility with the configured EKS instance types.
+
+Outstanding:
+
+- Live GitHub Actions artifact upload and download.
+- Live AWS OIDC role assumption.
+- Image publishing to ECR.
+- End-to-end verification of the returned registry digest.
+
+Live artifact transfer and ECR publishing have not yet been
+tested as part of an end-to-end workflow run.
+
+Full integration testing requires a provisioned service ECR
+repository, a dedicated publishing role with the appropriate
+OIDC trust policy and permissions, and an authorised service
+repository caller.
+
+Static validation and local container testing do not constitute
+successful end-to-end integration testing.
