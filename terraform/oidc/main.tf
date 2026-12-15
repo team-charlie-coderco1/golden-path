@@ -38,7 +38,7 @@ locals {
   # The live roles use this format and the PR check passes against it.
   # The plain format (repo:owner/name) does not match, so don't use it.
   github_owner    = "team-charlie-coderco1"
-  github_owner_id = "211730651"
+  github_owner_id = "368237600"
   github_repo     = "golden-path"
   github_repo_id  = "1478510907"
   github_subject  = "repo:${local.github_owner}@${local.github_owner_id}/${local.github_repo}@${local.github_repo_id}"
