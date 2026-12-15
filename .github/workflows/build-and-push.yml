@@ -1,0 +1,205 @@
+name: Build and Push Container Image
+
+on:
+  workflow_call:
+    inputs:
+      ecr-repository:
+        description: "Name of the existing ECR repository"
+        required: true
+        type: string
+
+      aws-role-arn:
+        description: "IAM role authorised to publish the image"
+        required: true
+        type: string
+
+      aws-account-id:
+        description: "Expected AWS account ID"
+        required: true
+        type: string
+
+    outputs:
+      image-uri:
+        description: "Tagged image URI"
+        value: ${{ jobs.publish.outputs.image-uri }}
+
+      image-digest:
+        description: "Published image digest"
+        value: ${{ jobs.publish.outputs.image-digest }}
+
+      image-reference:
+        description: "Immutable digest-pinned image reference"
+        value: ${{ jobs.publish.outputs.image-reference }}
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build Container Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+
+    permissions:
+      contents: read
+
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      image-tag: ${{ env.IMAGE_TAG }}
+
+    env:
+      AWS_REGION: eu-west-2
+      ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+      AWS_ACCOUNT_ID: ${{ inputs.aws-account-id }}
+      IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Validate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]; then
+            echo "::error::Invalid AWS account ID"
+            exit 1
+          fi
+
+          if [[ ! "$ECR_REPOSITORY" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+            echo "::error::Invalid service repository name"
+            exit 1
+          fi
+
+      - name: Checkout service repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Build container image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          docker build \
+            --platform linux/amd64 \
+            --tag "service-build:${IMAGE_TAG}" \
+            .
+
+      # TEAMCHARLI-42: Add the vulnerability scan gate
+      # and SBOM generation here, before publishing.
+
+      - name: Save container image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker save "service-build:${IMAGE_TAG}" -o image.tar
+
+      - name: Upload container image
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: container-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: image.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish Image to ECR
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    permissions:
+      id-token: write
+
+    outputs:
+      image-uri: ${{ steps.publish.outputs.image-uri }}
+      image-digest: ${{ steps.publish.outputs.image-digest }}
+      image-reference: ${{ steps.publish.outputs.image-reference }}
+
+    env:
+      AWS_REGION: eu-west-2
+      ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+      AWS_ACCOUNT_ID: ${{ inputs.aws-account-id }}
+      IMAGE_TAG: ${{ needs.build.outputs.image-tag }}
+
+    steps:
+      - name: Download container image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: image-artifact
+
+      - name: Load container image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker load --input image-artifact/image.tar
+          docker image inspect "service-build:${IMAGE_TAG}" > /dev/null
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: ${{ inputs.aws-role-arn }}
+          aws-region: eu-west-2
+          allowed-account-ids: ${{ inputs.aws-account-id }}
+          role-session-name: build-${{ github.run_id }}
+
+      - name: Authenticate Docker to ECR
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+          aws ecr get-login-password --region "$AWS_REGION" |
+            docker login \
+              --username AWS \
+              --password-stdin "$REGISTRY"
+
+      - name: Push image and retrieve digest
+        id: publish
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REPOSITORY_URI="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}"
+          IMAGE_URI="${REPOSITORY_URI}:${IMAGE_TAG}"
+
+          docker tag "service-build:${IMAGE_TAG}" "$IMAGE_URI"
+          docker push "$IMAGE_URI"
+
+          DIGEST=$(aws ecr describe-images \
+            --region "$AWS_REGION" \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageTag=${IMAGE_TAG}" \
+            --query 'imageDetails[0].imageDigest' \
+            --output text)
+
+          if [[ ! "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid image digest returned by ECR"
+            exit 1
+          fi
+
+          IMAGE_REFERENCE="${REPOSITORY_URI}@${DIGEST}"
+
+          {
+            echo "image-uri=${IMAGE_URI}"
+            echo "image-digest=${DIGEST}"
+            echo "image-reference=${IMAGE_REFERENCE}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Published Container Image"
+            echo
+            echo "- Image: \`${IMAGE_URI}\`"
+            echo "- Digest: \`${DIGEST}\`"
+            echo "- Immutable reference: \`${IMAGE_REFERENCE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of ECR
+        if: always()
+        shell: bash
+        run: |
+          docker logout \
+            "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"

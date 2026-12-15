@@ -1,0 +1,302 @@
+name: Terraform Destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to destroy"
+        required: true
+        type: choice
+        options:
+          - platform
+      confirmation:
+        description: "Type DESTROY to confirm"
+        required: true
+        type: string
+
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      confirmation:
+        required: true
+        type: string
+    secrets:
+      TF_PLAN_ENCRYPTION_KEY:
+        required: true
+      PUBLIC_ACCESS_CIDRS:
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: terraform-platform-state
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-west-2
+  TERRAFORM_VERSION: "1.15.0"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: terraform/platform
+
+jobs:
+  plan-destroy:
+    name: Plan Terraform Destroy
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    outputs:
+      artifact-name: ${{ steps.encrypt.outputs.artifact-name }}
+      plan-sha: ${{ steps.encrypt.outputs.plan-sha }}
+
+    steps:
+      - name: Validate inputs
+        env:
+          TARGET_ENV: ${{ inputs.environment }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_ENV" == "platform" ]]
+          [[ "$CONFIRMATION" == "DESTROY" ]]
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/team-charlie-terraform-destroy-plan
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+
+      - name: Initialise Terraform
+        run: terraform init -input=false -reconfigure -lockfile=readonly
+
+      - name: Generate destruction plan
+        env:
+          TF_VAR_public_access_cidrs: ${{ secrets.PUBLIC_ACCESS_CIDRS }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          terraform plan -destroy -input=false \
+            -lock-timeout=5m -out=destroy.tfplan \
+            > "$RUNNER_TEMP/destroy.log" 2>&1
+
+      - name: Validate and summarise destruction plan
+        run: |
+          set -euo pipefail
+          umask 077
+
+          terraform show -json destroy.tfplan > "$RUNNER_TEMP/plan.json"
+
+          jq -e '
+            all(.resource_changes[]?;
+              (.change.actions == ["no-op"]) or
+              (.change.actions == ["read"]) or
+              (
+                .change.actions == ["delete"] and
+                (.module_address // "" | test("^module\\.(vpc|iam|eks|pod_identity)$")) and
+                .type != "aws_iam_openid_connect_provider" and
+                .type != "aws_s3_bucket" and
+                .type != "aws_s3_bucket_policy" and
+                .type != "aws_budgets_budget" and
+                (
+                  .type != "aws_iam_role" or
+                  (.change.before.name | IN(
+                    "linkly-platform-eks-cluster-role",
+                    "linkly-platform-eks-node-role",
+                    "linkly-platform-role"
+                  ))
+                )
+              )
+            )
+          ' "$RUNNER_TEMP/plan.json" > /dev/null
+
+          printf '## Resources scheduled for destruction\n\n' >> "$GITHUB_STEP_SUMMARY"
+
+          jq -r '
+            .resource_changes[]?
+            | select(.change.actions == ["delete"])
+            | "- \(.address)"
+          ' "$RUNNER_TEMP/plan.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Encrypt destruction plan
+        id: encrypt
+        env:
+          TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          [[ "$TF_PLAN_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]
+
+          PLAN_SHA=$(sha256sum destroy.tfplan | awk '{print $1}')
+
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+
+          printf '%s\n' "$TF_PLAN_ENCRYPTION_KEY" |
+            gpg --batch --yes --no-symkey-cache \
+              --pinentry-mode loopback --passphrase-fd 0 \
+              --symmetric --cipher-algo AES256 \
+              --s2k-mode 3 --s2k-digest-algo SHA256 \
+              --force-mdc \
+              --output destroy.tfplan.gpg destroy.tfplan
+
+          test -s destroy.tfplan.gpg
+
+          echo "plan-sha=$PLAN_SHA" >> "$GITHUB_OUTPUT"
+          echo "artifact-name=destroy-platform-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+          rm -f destroy.tfplan
+
+      - name: Upload encrypted destruction plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.encrypt.outputs.artifact-name }}
+          path: terraform/platform/destroy.tfplan.gpg
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Clean up plan files
+        if: always()
+        run: |
+          rm -f destroy.tfplan destroy.tfplan.gpg
+          rm -f "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/destroy.log"
+
+  execute-destroy:
+    name: Execute Terraform Destroy
+    needs: plan-destroy
+    runs-on: ubuntu-latest
+    environment: destroy-platform
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Verify current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          CURRENT_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+
+          [[ "$CURRENT_SHA" == "$GITHUB_SHA" ]]
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Download approved destruction plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ needs.plan-destroy.outputs.artifact-name }}
+          path: ${{ runner.temp }}/destroy-plan
+
+      - name: Decrypt and verify destruction plan
+        env:
+          TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
+          EXPECTED_SHA: ${{ needs.plan-destroy.outputs.plan-sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          [[ "$TF_PLAN_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]
+
+          PLAN_DIR="$RUNNER_TEMP/destroy-plan"
+
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+
+          printf '%s\n' "$TF_PLAN_ENCRYPTION_KEY" |
+            gpg --batch --yes --no-symkey-cache \
+              --pinentry-mode loopback --passphrase-fd 0 \
+              --output "$PLAN_DIR/destroy.tfplan" \
+              --decrypt "$PLAN_DIR/destroy.tfplan.gpg"
+
+          ACTUAL_SHA=$(sha256sum "$PLAN_DIR/destroy.tfplan" | awk '{print $1}')
+
+          [[ "$ACTUAL_SHA" == "$EXPECTED_SHA" ]]
+
+          rm -f "$PLAN_DIR/destroy.tfplan.gpg"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/team-charlie-terraform-destroy
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+
+      - name: Initialise Terraform
+        run: terraform init -input=false -reconfigure -lockfile=readonly
+
+      - name: Execute approved destruction plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          CURRENT_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+
+          [[ "$CURRENT_SHA" == "$GITHUB_SHA" ]]
+
+          terraform apply -input=false -lock-timeout=5m \
+            "$RUNNER_TEMP/destroy-plan/destroy.tfplan" \
+            > "$RUNNER_TEMP/destroy-apply.log" 2>&1
+
+      - name: Verify infrastructure removal
+        run: |
+          set -euo pipefail
+
+          REMAINING=$(terraform state list)
+          [[ -z "$REMAINING" ]]
+
+          echo "Platform Terraform state is empty." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check remaining AWS resources
+        run: |
+          set -euo pipefail
+
+          printf '## Remaining tagged AWS resources\n\n' >> "$GITHUB_STEP_SUMMARY"
+
+          aws resourcegroupstaggingapi get-resources \
+            --region "$AWS_REGION" \
+            --tag-filters "Key=Environment,Values=shared" \
+            --query 'ResourceTagMappingList[].ResourceARN' \
+            --output json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up destruction plan
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/destroy-plan"
+          rm -f "$RUNNER_TEMP/destroy-apply.log"

@@ -7,11 +7,11 @@ on:
       - main
     paths:
       - '.github/workflows/verify-oidc.yml'
-      - 'terraform/modules/oidc/**'
+      - 'terraform/oidc/**'
   pull_request:
     paths:
       - '.github/workflows/verify-oidc.yml'
-      - 'terraform/modules/oidc/**'
+      - 'terraform/oidc/**'
 
 permissions:
   id-token: write
