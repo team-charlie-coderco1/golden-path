@@ -4,9 +4,11 @@ How to remove the cluster at the end of a working session, and how to prove that
 
 **Why:** the cluster is billed by the hour, even when nobody is using it. The control plane alone is about $0.10 an hour, and the NAT gateway and nodes add to that. We have $200 for the whole project, so the cluster comes down at the end of every session.
 
-**Who:** anyone on the team. Tell the team channel before you start, so nobody is mid-demo.
+**Who:** anyone on the team can start it. A second person must approve the destroy, and nobody can approve their own. Tell the team channel before you start, so nobody is mid-demo.
 
 **Time:** about 20 to 30 minutes, most of it waiting for AWS.
+
+**The rule:** Terraform runs only in the pipeline. The destroy is a pipeline run, approved by a second person, and nothing in this runbook runs `terraform apply` or `terraform destroy` from a laptop. The few manual steps below are for things Terraform doesn't manage, they use SSO only, and each one is written in the log.
 
 ---
 
@@ -16,11 +18,13 @@ How to remove the cluster at the end of a working session, and how to prove that
 |---|---|
 | VPC, subnets, NAT gateway, Elastic IPs | State bucket and the budget (`bootstrap`) |
 | EKS cluster and nodes | GitHub login roles (`oidc`) |
-| Cluster and node IAM roles, Pod Identity role | Domain and the Route53 zone |
+| Cluster and node IAM roles, Pod Identity role | The front door ledger table (`persistent`) |
+| | Domain at Namecheap and the Route 53 hosted zone |
+| | The Argo CD deploy key in SSM (`/golden-path/argocd/gitops-deploy-key`) |
 | | ECR repositories and their images |
 | | Anything created by a service folder (queues, buckets) |
 
-Only the `platform` state is destroyed. Never run a destroy in `bootstrap`, `oidc` or a `services/` folder as part of teardown.
+Only the `platform` state is destroyed. Never run a destroy in `bootstrap`, `oidc`, `persistent` or a `services/` folder as part of teardown.
 
 ---
 
@@ -28,13 +32,17 @@ Only the `platform` state is destroyed. Never run a destroy in `bootstrap`, `oid
 
 - [ ] You told the team channel.
 - [ ] You have AWS access: `aws sso login --profile team-charlie`, then `export AWS_PROFILE=team-charlie`.
+- [ ] No long-lived keys are set: `env | grep AWS_` shows no `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN`. If it does, `unset` them.
 - [ ] You can reach the cluster with `kubectl`. If it times out, your IP has probably changed (see `terraform/platform/README.md`, "API access").
+- [ ] A second person is ready to approve the destroy.
 
 ---
 
 ## Step 1: Remove what Kubernetes created
 
 Terraform doesn't know about load balancers and disks that Kubernetes made. If they are still there, the VPC can't be deleted and the destroy fails halfway, and they keep billing.
+
+This is a manual step because the pipeline can't reach the cluster API. It is listed in `docs/manual-steps.md`.
 
 1. See what exists:
 
@@ -43,11 +51,11 @@ Terraform doesn't know about load balancers and disks that Kubernetes made. If t
    kubectl get pvc -A
    ```
 
-2. Delete the Argo CD apps, so the load balancer and everything installed by Argo is removed. Delete the root app first, because auto-sync would recreate anything you delete by hand:
+2. Delete the root Argo CD app, so the load balancer and everything installed by Argo is removed. Delete the root app first, because auto-sync would recreate anything you delete by hand:
 
    ```bash
    kubectl get applications -n argocd
-   kubectl delete application <root-app> -n argocd
+   kubectl delete application root -n argocd
    ```
 
 3. Wait until the load balancers are gone. Don't continue until this prints `[]`:
@@ -68,33 +76,22 @@ If `kubectl` doesn't work because the cluster is already gone, skip to Step 3 an
 
 ## Step 2: Destroy the platform
 
-Run the destroy through the pipeline, never from a laptop.
+The destroy runs in the pipeline. Never run it from a laptop.
 
-1. In GitHub, go to Actions, choose the destroy workflow for `platform`, and press **Run workflow**.
+1. In GitHub, go to Actions, choose the destroy workflow, and press **Run workflow** on `main`.
 2. Read the plan it posts. It should only list resources from the `platform` state (VPC, cluster, nodes, roles). If it lists anything else, **stop** and ask the team.
-3. Approve it, then wait for it to finish (10 to 20 minutes).
+3. A second person approves the run in the `destroy-platform` environment. The environment allows only `main`, and the person who started the run can't approve it.
+4. Wait for it to finish (10 to 20 minutes). Copy the link to the run for the log.
 
-> **Open item:** the destroy workflow is not built yet. Until it exists, a destroy from a laptop is allowed **only** with a second person watching the plan, and only in `terraform/platform`. Record who watched in the log below. Remove this note when the workflow exists.
+If the run fails, read the error and see "If something goes wrong" below. To try again, start a new run. Don't destroy from a laptop.
 
 ---
 
 ## Step 3: Prove nothing is left
 
-Run all of these. Every one should come back empty.
+Run the eight checks in [`verify-clean.md`](verify-clean.md). Every one should come back empty.
 
-```bash
-aws eks list-clusters --region eu-west-2
-aws ec2 describe-nat-gateways --region eu-west-2 \
-  --filter Name=state,Values=available,pending --query "NatGateways[].NatGatewayId"
-aws elbv2 describe-load-balancers --region eu-west-2 --query "LoadBalancers[].LoadBalancerName"
-aws ec2 describe-volumes --region eu-west-2 \
-  --filters Name=status,Values=available --query "Volumes[].VolumeId"
-aws ec2 describe-addresses --region eu-west-2 --query "Addresses[?AssociationId==null].PublicIp"
-aws ec2 describe-vpcs --region eu-west-2 \
-  --filters Name=tag:Name,Values=linkly --query "Vpcs[].VpcId"
-```
-
-If everything is empty, teardown is done. If something is listed, go to "If something goes wrong".
+If all eight are empty, teardown is done. If something is listed, go to "If something goes wrong".
 
 ---
 
@@ -102,18 +99,20 @@ If everything is empty, teardown is done. If something is listed, go to "If some
 
 Add a line to `docs/teardown-log.md` (or comment on the session's ticket):
 
-| Date | Who | Second person | Result |
-|---|---|---|---|
-| 2026-12-11 | name | name or none | All six checks empty |
+| Date | Started by | Approved by | Run link | Manual steps done | Result |
+|---|---|---|---|---|---|
+| 2026-12-11 | name | name | link | none | All eight checks empty |
 
-The log is the proof that we tore down between sessions.
+In "Manual steps done", list anything you ran by hand outside the pipeline (for example deleting a leftover load balancer), with the command. The log is the proof that we tore down between sessions, and that nothing was changed by hand without a record.
 
 ---
 
 ## If something goes wrong
 
+Fix Terraform-managed things in code and run the pipeline again. Only things Kubernetes created, which Terraform doesn't know about, are removed by hand. Use your SSO profile, copy each command into the log, and never use long-lived keys.
+
 **The destroy stops on the VPC or a subnet** ("has dependencies").
-A load balancer, network interface or security group made by Kubernetes is still there.
+A load balancer, network interface or security group made by Kubernetes is still there. Terraform doesn't manage these, so remove them by hand.
 
 ```bash
 aws elbv2 describe-load-balancers --region eu-west-2
@@ -123,19 +122,42 @@ aws ec2 describe-security-groups --region eu-west-2 \
   --query "SecurityGroups[?starts_with(GroupName, 'k8s-')].GroupId"
 ```
 
-Delete what you find (load balancer first, then the security group), then run the destroy again.
+Delete what you find (load balancer first, then the security group), write the commands in the log, then start the destroy workflow again.
 
 **"Error acquiring the state lock".**
-Someone else's run may still be going. Check with the team first. Only if you are sure that nobody is running, use `terraform force-unlock <ID>` in `terraform/platform`.
+A pipeline run may still be going.
+1. In GitHub Actions, check for a running or waiting run. Cancel a stuck one and wait a minute. This is usually enough.
+2. If the lock is still there and no run is active, ask the team. Only with a second person watching, delete the lock file only, never the state file:
+
+   ```bash
+   aws s3 ls s3://golden-path-state-673664038538/platform/
+   aws s3 rm s3://golden-path-state-673664038538/platform/terraform.tfstate.tflock
+   ```
+
+   Write it in the log, and run the destroy through the pipeline again.
 
 **A check lists something after a successful destroy.**
-Delete it by hand in the console or CLI, then add a line in the log saying what it was and why Terraform didn't remove it, so we can fix the cause.
+- If Terraform created it, the destroy didn't remove it, which is a bug in the code. Fix the code in a PR, run the pipeline again, and don't delete it by hand.
+- If Kubernetes created it (a load balancer, disk or security group named `k8s-...`), delete it with the CLI, write the command in the log, and add a line on why Argo CD didn't remove it, so we can fix the cause.
 
 **A disk (volume) is still listed.**
-`describe-volumes` with `status=available` shows volumes that no node is using. Check that it belongs to us (it has a `kubernetes.io/cluster` tag) before you delete it.
+`describe-volumes` with `status=available` shows volumes that no node is using. Check that it belongs to us (it has a `kubernetes.io/cluster` tag) before you delete it with the CLI, and log it.
+
+**Never:**
+- run `terraform apply` or `terraform destroy` from a laptop
+- delete or edit the state file
+- use long-lived AWS keys
+- destroy `bootstrap`, `oidc`, `persistent`, a `services/` folder, the hosted zone or the SSM parameter
 
 ---
 
 ## Rebuilding
 
-To bring the platform back, merge or run the apply for `platform` through the pipeline. Everything in the "Kept" column is already there, so a rebuild only recreates the VPC, cluster and nodes. Argo CD then reinstalls Traefik, cert-manager and monitoring from Git.
+To bring the platform back, open a promotion PR from `develop` into `main` that changes something under `terraform/platform`. The apply runs from `main` after the merge. Everything in the "Kept" column is already there, so a rebuild only recreates the VPC, cluster and nodes.
+
+Argo CD is not reinstalled by the pipeline. After the cluster is up:
+
+1. Connect: `aws eks update-kubeconfig --name linkly-platform --region eu-west-2 --profile team-charlie`.
+2. Install Argo CD from the pinned chart. The values file and the steps are added to the gitops repo by LIVE-10 (`bootstrap/argocd-values.yaml` and `bootstrap/install.md`). Until that ticket is done, this step is not written down yet, so don't rely on this runbook for a rebuild.
+3. Recreate the `gitops-repo` Secret from the SSM parameter. The commands are in the gitops README, under "How Argo CD reads this repo".
+4. Apply `bootstrap/root-app.yaml`. Argo CD then installs Traefik, cert-manager and monitoring from Git.
