@@ -4,6 +4,7 @@
 *.tfstate
 *.tfstate.*
 *.tfvars
+terraform/modules/**/.terraform.lock.hcl
 !terraform/platform/terraform.tfvars
 *.tfplan
 *.tfvars.json
