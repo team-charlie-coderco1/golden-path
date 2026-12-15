@@ -149,7 +149,7 @@ jobs:
       contents: read
       id-token: write
 
-    uses: yassinsuleiman/golden-path/.github/workflows/build-and-push.yml@v1
+    uses: team-charlie-coderco1/golden-path/.github/workflows/build-and-push.yml@v1
 
     with:
       ecr-repository: ${{ vars.ECR_REPOSITORY }}
