@@ -37,7 +37,7 @@ locals {
   # GitHub sends the owner and repo ID numbers in the token's sub claim for this repo.
   # The live roles use this format and the PR check passes against it.
   # The plain format (repo:owner/name) does not match, so don't use it.
-  github_owner    = "yassinsuleiman"
+  github_owner    = "team-charlie-coderco1"
   github_owner_id = "211730651"
   github_repo     = "golden-path"
   github_repo_id  = "1478510907"
