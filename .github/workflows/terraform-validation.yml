@@ -130,14 +130,37 @@ jobs:
 
       - name: Check mandatory tags in the plan
         run: |
-          missing=$(terraform show -json tfplan | jq -r '
+          # A resource that sets its own tags has tags_all "known after apply",
+          # so we also read its own tags and fail on an empty mandatory tag.
+          # A mandatory tag that is simply left out comes from default_tags,
+          # which the platform variable already checks.
+          terraform show -json tfplan > "$RUNNER_TEMP/plan.json"
+
+          missing=$(jq -r '
             .resource_changes[]?
             | select(.change.actions | index("create"))
-            | select((.change.after | type) == "object" and (.change.after | has("tags_all")))
-            | select((.change.after.tags_all // {}) as $t
-                | any(["Team","Service","Environment","CostCentre"][]; ($t[.] // "") == ""))
+            | select((.change.after | type) == "object")
+            | .change.after as $a
+            | ["Team","Service","Environment","CostCentre"] as $keys
+            | select(
+                (($a | has("tags_all"))
+                  and (($a.tags_all // {}) as $t | any($keys[]; ($t[.] // "") == "")))
+                or
+                (($a.tags // {}) as $t
+                  | any($keys[]; . as $k | ($t | has($k)) and (($t[$k] // "") == "")))
+              )
             | .address
-          ')
+          ' "$RUNNER_TEMP/plan.json")
+
+          partly=$(jq -r '
+            [.resource_changes[]?
+              | select(.change.actions | index("create"))
+              | select((.change.after | type) == "object")
+              | select((.change.after | has("tags_all")) | not)
+              | select((.change.after.tags | type) == "object")] | length
+          ' "$RUNNER_TEMP/plan.json")
+
+          rm -f "$RUNNER_TEMP/plan.json"
 
           if [[ -n "$missing" ]]; then
             echo "::error::These resources are missing a mandatory tag (Team, Service, Environment, CostCentre):"
@@ -146,6 +169,7 @@ jobs:
           fi
 
           echo "All planned resources that support tags have the four mandatory tags."
+          echo "${partly} resources set their own tags, so only their own tags were checked for empty values."
 
       - name: Generate plan summary
         id: summary
