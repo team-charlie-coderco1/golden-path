@@ -40,3 +40,9 @@ variable "permissions_boundary_arn" {
   type        = string
   default     = null
 }
+
+variable "named_policy_arns" {
+  description = "IAM policy ARNs indexed by stable names known during planning"
+  type        = map(string)
+  default     = {}
+}

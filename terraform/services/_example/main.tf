@@ -1,0 +1,24 @@
+module "service_s3" {
+  source      = "../../modules/service-s3"
+  bucket_name = var.bucket_name
+}
+
+data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
+module "pod_identity" {
+  source = "../../modules/pod-identity"
+
+  cluster_name    = "linkly-platform"
+  eks_cluster_arn = "arn:${data.aws_partition.current.partition}:eks:${var.aws_region}:${data.aws_caller_identity.current.account_id}:cluster/linkly-platform"
+  namespace       = "example"
+  service_account = "example"
+  role_name       = "linkly-svc-example-role"
+
+  named_policy_arns = {
+    s3 = module.service_s3.policy_arn
+  }
+
+  default_tags = var.default_tags
+}
