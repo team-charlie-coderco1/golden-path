@@ -122,8 +122,30 @@ jobs:
             > "$RUNNER_TEMP/terraform-plan.log" 2>&1; then
 
             echo "::error::Terraform planning failed"
+            # Show only the error blocks. Terraform marks the CIDRs as sensitive
+            # and GitHub masks the secret, so the address is not printed.
+            grep -E -A6 'Error:' "$RUNNER_TEMP/terraform-plan.log" | head -40 || true
             exit 1
           fi
+
+      - name: Check mandatory tags in the plan
+        run: |
+          missing=$(terraform show -json tfplan | jq -r '
+            .resource_changes[]?
+            | select(.change.actions | index("create"))
+            | select((.change.after | type) == "object" and (.change.after | has("tags_all")))
+            | select((.change.after.tags_all // {}) as $t
+                | any(["Team","Service","Environment","CostCentre"][]; ($t[.] // "") == ""))
+            | .address
+          ')
+
+          if [[ -n "$missing" ]]; then
+            echo "::error::These resources are missing a mandatory tag (Team, Service, Environment, CostCentre):"
+            echo "$missing"
+            exit 1
+          fi
+
+          echo "All planned resources that support tags have the four mandatory tags."
 
       - name: Generate plan summary
         id: summary
@@ -138,6 +160,14 @@ jobs:
               "\(.address | split("[")[0]): \(.change.actions | join(", "))"
             end
           ')
+
+          TOTALS=$(terraform show -json tfplan | jq -r '
+            [.resource_changes[]? | select(.change.actions != ["no-op"]) | .change.actions | join(", ")]
+            | group_by(.)
+            | map("\(.[0]): \(length)")
+            | join(" | ")
+          ')
+          SUMMARY="Totals: ${TOTALS:-no changes}"$'\n\n'"$SUMMARY"
 
           {
             echo "plan-summary<<EOF"
