@@ -59,3 +59,10 @@ resource "aws_eks_pod_identity_association" "workload" {
   service_account = var.service_account
   role_arn        = aws_iam_role.workload.arn
 }
+
+resource "aws_iam_role_policy_attachment" "named_workload" {
+  for_each = var.named_policy_arns
+
+  role       = aws_iam_role.workload.name
+  policy_arn = each.value
+}

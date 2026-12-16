@@ -78,3 +78,20 @@ After deployment:
 3. Confirm the workload uses the associated Kubernetes service account.
 4. Verify the workload can access the AWS services permitted by its IAM role.
 5. Confirm access to unauthorised AWS resources is denied.
+
+## Policies created in the same Terraform plan
+
+Use named_policy_arns when attaching policies whose ARNs are not
+known until apply.
+
+```hcl
+named_policy_arns = {
+  s3 = module.service_s3.policy_arn
+}
+```
+
+The map keys must be known during planning. The policy ARN values
+can be resolved during apply.
+
+The existing policy_arns input remains supported for backwards
+compatibility. Do not attach the same policy through both inputs.
