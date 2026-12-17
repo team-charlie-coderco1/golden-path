@@ -59,6 +59,7 @@ jobs:
 
     steps:
       - name: Validate inputs
+        working-directory: .
         env:
           TARGET_ENV: ${{ inputs.environment }}
           CONFIRMATION: ${{ inputs.confirmation }}
