@@ -271,9 +271,15 @@ jobs:
 
           [[ "$CURRENT_SHA" == "$GITHUB_SHA" ]]
 
-          terraform apply -input=false -lock-timeout=5m \
+          if terraform apply -no-color -input=false -lock-timeout=5m \
             "$RUNNER_TEMP/destroy-plan/destroy.tfplan" \
-            > "$RUNNER_TEMP/destroy-apply.log" 2>&1
+            > "$RUNNER_TEMP/destroy-apply.log" 2>&1; then
+            echo "Destruction completed successfully."
+          else
+            echo "::error::Terraform destruction failed."
+            grep -A 6 '^Error:' "$RUNNER_TEMP/destroy-apply.log" || true
+            exit 1
+          fi
 
       - name: Verify infrastructure removal
         run: |
