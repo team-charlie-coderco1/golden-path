@@ -21,7 +21,7 @@ It refuses to run with a long-lived access key. Unset any stale keys first: `uns
 |---|---|---|
 | 0 | Nothing billable is left | Save the output in the teardown log |
 | 1 | Something is left. It is listed under `[LEFT]` | Go to "If something goes wrong" in [`teardown.md`](teardown.md) |
-| 2 | A check could not run (not logged in, no permission) | This is **not a pass**. Fix the login or permission, run again |
+| 2 | A check could not run (not logged in, no permission). This includes the kept-on-purpose lines | This is **not a pass**. Fix the login or permission, run again |
 
 Useful options:
 
@@ -49,7 +49,13 @@ Useful options:
 
 ## What is kept on purpose (not a leak)
 
-The script prints these at the end as "present" or "not found". They are never failures. Keep this table in step with the one in `teardown.md`.
+The script prints these at the end. They are never counted as leftovers, and each one gets one of three answers:
+
+- **present**: the call worked and the resource exists.
+- **not found**: the call worked, or AWS said clearly that the resource does not exist.
+- **unable to verify**: the call failed for another reason (no permission, session expired). We do not know whether it exists, so this counts as a check that could not run (exit code 2), never as "not found".
+
+Keep this table in step with the one in `teardown.md`.
 
 | Kept | Where it comes from |
 |---|---|

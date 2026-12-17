@@ -13,7 +13,8 @@
 # EXIT CODE
 #   0  nothing billable is left
 #   1  something is left (the list is printed)
-#   2  a check could not run (for example, not logged in). This is NOT a pass.
+#   2  a check could not run (not logged in, no permission). This is NOT a pass.
+#      This includes the kept-on-purpose lines: "unable to verify" is not the same as "not found".
 #
 # WHAT IT CHECKS (in eu-west-2), key in brackets for --only
 #   [eks]       EKS clusters
@@ -138,15 +139,30 @@ check svc "Queues named linkly-svc-*"  service aws sqs list-queues --region "$RE
                   --queue-name-prefix linkly-svc- --query 'QueueUrls[]' --output text
 
 # --- Kept on purpose: shown for the record, never a failure. ---
+# Three answers: present, not found, or unable to verify.
+# "Unable to verify" means the call failed for another reason (no permission, session expired),
+# so we do NOT know whether the resource exists. It counts as an error, like any other check.
 kept() {
   local label="$1"; shift
   local out rc
   out=$("$@" 2>&1); rc=$?
+  if (( rc != 0 )); then
+    if grep -qiE "AccessDenied|not authorized|UnauthorizedOperation|Forbidden|\(403\)" <<<"$out"; then
+      printf '  unable to verify   %s (access denied)\n' "$label"; ERR=$((ERR+1))
+    elif grep -qiE "token|expired|Unable to locate credentials" <<<"$out"; then
+      printf '  unable to verify   %s (not logged in or session expired)\n' "$label"; ERR=$((ERR+1))
+    elif grep -qiE "NoSuchBucket|NoSuchHostedZone|ResourceNotFoundException|NoSuchEntity|RepositoryNotFoundException|\(404\)|Not Found" <<<"$out"; then
+      printf '  not found          %s\n' "$label"
+    else
+      printf '  unable to verify   %s (command failed)\n' "$label"; ERR=$((ERR+1))
+    fi
+    return 0
+  fi
   out=$(clean_list <<<"$out")
-  if (( rc == 0 )) && { [[ -n "$out" ]] || [[ "${KEPT_EMPTY_OK:-0}" == 1 ]]; }; then
-    printf '  present      %s\n' "$label"
+  if [[ -n "$out" ]] || [[ "${KEPT_EMPTY_OK:-0}" == 1 ]]; then
+    printf '  present            %s\n' "$label"
   else
-    printf '  not found    %s\n' "$label"
+    printf '  not found          %s\n' "$label"
   fi
 }
 
