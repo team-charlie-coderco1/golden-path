@@ -202,10 +202,18 @@ resource "aws_iam_role_policy" "apply_provisioning" {
         }
       },
       {
-        Sid      = "ReadEKSNodegroupServiceLinkedRole"
-        Effect   = "Allow"
-        Action   = "iam:GetRole"
-        Resource = "arn:aws:iam::673664038538:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup"
+        # Changed: allow both ARN forms. If a service-linked role does not exist yet,
+        # IAM checks GetRole against the ARN WITHOUT the service path.
+        Sid    = "ReadServiceLinkedRoles"
+        Effect = "Allow"
+        Action = "iam:GetRole"
+        Resource = [
+          "arn:aws:iam::673664038538:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup",
+          "arn:aws:iam::673664038538:role/AWSServiceRoleForAmazonEKSNodegroup",
+          "arn:aws:iam::673664038538:role/AWSServiceRoleForAmazonEKS",
+          "arn:aws:iam::673664038538:role/AWSServiceRoleForAutoScaling",
+          "arn:aws:iam::673664038538:role/AWSServiceRoleForNATGateway"
+        ]
       },
       {
         Sid      = "NATGatewayServiceLinkedRole"
@@ -219,18 +227,21 @@ resource "aws_iam_role_policy" "apply_provisioning" {
         }
       },
       {
+        # Changed: added autoscaling.amazonaws.com (a guess: managed node groups use it).
         Sid    = "EKSServiceLinkedRoles"
         Effect = "Allow"
         Action = "iam:CreateServiceLinkedRole"
         Resource = [
           "arn:aws:iam::673664038538:role/aws-service-role/eks.amazonaws.com/*",
-          "arn:aws:iam::673664038538:role/aws-service-role/eks-nodegroup.amazonaws.com/*"
+          "arn:aws:iam::673664038538:role/aws-service-role/eks-nodegroup.amazonaws.com/*",
+          "arn:aws:iam::673664038538:role/aws-service-role/autoscaling.amazonaws.com/*"
         ]
         Condition = {
           StringEquals = {
             "iam:AWSServiceName" = [
               "eks.amazonaws.com",
-              "eks-nodegroup.amazonaws.com"
+              "eks-nodegroup.amazonaws.com",
+              "autoscaling.amazonaws.com"
             ]
           }
         }
