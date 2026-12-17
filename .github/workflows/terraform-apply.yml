@@ -140,8 +140,11 @@ jobs:
             jq -sce '[.[].workflow_runs[] | select(
               .head_sha == env.HEAD_SHA and
               .head_repository.full_name == env.GITHUB_REPOSITORY and
-              any(.pull_requests[]?;
-                (.number | tostring) == env.PR_NUMBER and .base.ref == "main")
+              (
+                .pull_requests == [] or
+                any(.pull_requests[]?;
+                  (.number | tostring) == env.PR_NUMBER and .base.ref == "main")
+              )
             )] | sort_by(.created_at, .id) | last |
             select(.status == "completed" and .conclusion == "success")')
 
