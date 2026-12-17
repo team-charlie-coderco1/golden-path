@@ -202,6 +202,23 @@ resource "aws_iam_role_policy" "apply_provisioning" {
         }
       },
       {
+        Sid      = "ReadEKSNodegroupServiceLinkedRole"
+        Effect   = "Allow"
+        Action   = "iam:GetRole"
+        Resource = "arn:aws:iam::673664038538:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup"
+      },
+      {
+        Sid      = "NATGatewayServiceLinkedRole"
+        Effect   = "Allow"
+        Action   = "iam:CreateServiceLinkedRole"
+        Resource = "arn:aws:iam::673664038538:role/aws-service-role/ec2-nat-gateway.amazonaws.com/AWSServiceRoleForNATGateway"
+        Condition = {
+          StringEquals = {
+            "iam:AWSServiceName" = "ec2-nat-gateway.amazonaws.com"
+          }
+        }
+      },
+      {
         Sid    = "EKSServiceLinkedRoles"
         Effect = "Allow"
         Action = "iam:CreateServiceLinkedRole"
