@@ -1,4 +1,4 @@
-# Re-plan after the first apply stopped on service-linked role permissions. #2
+# Re-plan after the first apply stopped on service-linked role permissions.
 module "vpc" {
   source               = "../modules/vpc"
   vpc_name             = var.vpc_name
@@ -39,4 +39,4 @@ module "pod_identity" {
   namespace       = var.pod_identity_namespace
   service_account = var.pod_identity_service_account
   eks_cluster_arn = module.eks.eks_cluster_arn
-}
+} # retry 2 after oidc fix
