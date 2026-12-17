@@ -113,8 +113,15 @@ jobs:
           set -euo pipefail
           REPO="repos/$GITHUB_REPOSITORY"
 
-          PR=$(gh api --paginate "$REPO/commits/$GITHUB_SHA/pulls" |
-            jq -sce '[.[][] | select(
+           PR=$(gh api --paginate "$REPO/commits/$GITHUB_SHA/pulls" |
+            jq -sr '.[][] | select(
+              .merged_at != null and .base.ref == "main" and
+              .head.repo.full_name == env.GITHUB_REPOSITORY
+            ) | .number' |
+            while IFS= read -r number; do
+              gh api "$REPO/pulls/$number" || exit
+            done |
+            jq -sce '[.[] | select(
               .merged_at != null and .base.ref == "main" and
               .merge_commit_sha == env.GITHUB_SHA and
               .head.repo.full_name == env.GITHUB_REPOSITORY
@@ -140,8 +147,11 @@ jobs:
             jq -sce '[.[].workflow_runs[] | select(
               .head_sha == env.HEAD_SHA and
               .head_repository.full_name == env.GITHUB_REPOSITORY and
-              any(.pull_requests[]?;
-                (.number | tostring) == env.PR_NUMBER and .base.ref == "main")
+              (
+                .pull_requests == [] or
+                any(.pull_requests[]?;
+                  (.number | tostring) == env.PR_NUMBER and .base.ref == "main")
+              )
             )] | sort_by(.created_at, .id) | last |
             select(.status == "completed" and .conclusion == "success")')
 
