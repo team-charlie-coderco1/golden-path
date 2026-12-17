@@ -1,0 +1,103 @@
+name: Verify AWS OIDC Authentication
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/verify-oidc.yml'
+      - 'terraform/oidc/**'
+  pull_request:
+    paths:
+      - '.github/workflows/verify-oidc.yml'
+      - 'terraform/oidc/**'
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: eu-west-2
+  AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+
+jobs:
+  verify-plan-role:
+    name: Verify Terraform Plan Role
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/team-charlie-terraform-plan
+          aws-region: eu-west-2
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          role-session-name: github-oidc-plan-test
+
+      - name: Verify AWS identity
+        run: |
+          ARN=$(aws sts get-caller-identity --query Arn --output text)
+          echo "$ARN"
+
+          [[ "$ARN" == "arn:aws:sts::${AWS_ACCOUNT_ID}:assumed-role/team-charlie-terraform-plan/github-oidc-plan-test" ]]
+
+  verify-apply-role:
+    name: Verify Terraform Apply Role
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/team-charlie-terraform-apply
+          aws-region: eu-west-2
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          role-session-name: github-oidc-apply-test
+
+      - name: Verify AWS identity
+        run: |
+          ARN=$(aws sts get-caller-identity --query Arn --output text)
+          echo "$ARN"
+
+          [[ "$ARN" == "arn:aws:sts::${AWS_ACCOUNT_ID}:assumed-role/team-charlie-terraform-apply/github-oidc-apply-test" ]]
+
+  verify-unauthorised-access:
+    name: Verify Unauthorised Access Is Denied
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Attempt unauthorised role assumption
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TOKEN=$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
+            | jq -er '.value')
+
+          echo "::add-mask::$TOKEN"
+
+          if RESULT=$(aws sts assume-role-with-web-identity \
+            --role-arn "arn:aws:iam::${AWS_ACCOUNT_ID}:role/team-charlie-terraform-apply" \
+            --role-session-name github-oidc-denied-test \
+            --web-identity-token "$TOKEN" \
+            --region "$AWS_REGION" 2>&1); then
+
+            echo "::error::Unauthorised role assumption succeeded"
+            exit 1
+
+          elif [[ "$RESULT" == *"(AccessDenied)"* ]]; then
+
+            echo "PASS: AWS rejected unauthorised role assumption"
+
+          else
+
+            echo "::error::Authentication failed for an unexpected reason"
+            exit 1
+
+          fi

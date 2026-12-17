@@ -1,0 +1,332 @@
+name: Terraform Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+
+  workflow_call:
+    inputs:
+      working-directory:
+        description: "Terraform configuration directory"
+        required: true
+        type: string
+
+      terraform-version:
+        description: "Terraform CLI version"
+        required: false
+        type: string
+        default: "1.15.0"
+
+    secrets:
+      PUBLIC_ACCESS_CIDRS:
+        description: "Authorised EKS public access CIDRs"
+        required: false
+
+      TF_PLAN_ENCRYPTION_KEY:
+        description: "Terraform plan artifact encryption key"
+        required: false
+
+    outputs:
+      plan-summary:
+        description: "Sanitised Terraform plan summary"
+        value: ${{ jobs.validate.outputs.plan-summary }}
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Terraform Validate and Plan
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    outputs:
+      plan-summary: ${{ steps.summary.outputs.plan-summary }}
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory || 'terraform/platform' }}
+
+    steps:
+      - name: Verify authorised pull request
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [[ "$EVENT_NAME" != "pull_request" || "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+            echo "::error::Only same-repository pull requests are authorised"
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: ${{ inputs.terraform-version || '1.15.0' }}
+          terraform_wrapper: false
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive
+
+      - name: Initialise Terraform without backend
+        run: terraform init -backend=false -input=false -lockfile=readonly
+
+      - name: Validate Terraform configuration
+        run: terraform validate
+
+      - name: Verify required platform configuration
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory || 'terraform/platform' }}
+          TF_VAR_public_access_cidrs: ${{ secrets.PUBLIC_ACCESS_CIDRS }}
+        run: |
+          if [[ "$WORKING_DIRECTORY" == "terraform/platform" ]]; then
+            if ! printf '%s' "$TF_VAR_public_access_cidrs" | jq -e '
+              type == "array" and
+              length > 0 and
+              all(.[]; type == "string" and . != "0.0.0.0/0")
+            ' > /dev/null 2>&1; then
+              echo "::error::PUBLIC_ACCESS_CIDRS must contain a non-empty JSON array of authorised CIDRs"
+              exit 1
+            fi
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/team-charlie-terraform-plan
+          aws-region: eu-west-2
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          role-session-name: terraform-plan-${{ github.run_id }}
+
+      - name: Initialise Terraform remote backend
+        run: terraform init -input=false -reconfigure -lockfile=readonly
+
+      - name: Generate Terraform plan
+        env:
+          TF_VAR_public_access_cidrs: ${{ secrets.PUBLIC_ACCESS_CIDRS }}
+        run: |
+          if ! terraform plan \
+            -input=false \
+            -lock-timeout=5m \
+            -out=tfplan \
+            > "$RUNNER_TEMP/terraform-plan.log" 2>&1; then
+
+            echo "::error::Terraform planning failed"
+            # Show only the error blocks. Terraform marks the CIDRs as sensitive
+            # and GitHub masks the secret, so the address is not printed.
+            grep -E -A6 'Error:' "$RUNNER_TEMP/terraform-plan.log" | head -40 || true
+            exit 1
+          fi
+
+      - name: Check mandatory tags in the plan
+        run: |
+          # A resource that sets its own tags has tags_all "known after apply",
+          # so we also read its own tags and fail on an empty mandatory tag.
+          # A mandatory tag that is simply left out comes from default_tags,
+          # which the platform variable already checks.
+          terraform show -json tfplan > "$RUNNER_TEMP/plan.json"
+
+          missing=$(jq -r '
+            .resource_changes[]?
+            | select(.change.actions | index("create"))
+            | select((.change.after | type) == "object")
+            | .change.after as $a
+            | ["Team","Service","Environment","CostCentre"] as $keys
+            | select(
+                (($a | has("tags_all"))
+                  and (($a.tags_all // {}) as $t | any($keys[]; ($t[.] // "") == "")))
+                or
+                (($a.tags // {}) as $t
+                  | any($keys[]; . as $k | ($t | has($k)) and (($t[$k] // "") == "")))
+              )
+            | .address
+          ' "$RUNNER_TEMP/plan.json")
+
+          partly=$(jq -r '
+            [.resource_changes[]?
+              | select(.change.actions | index("create"))
+              | select((.change.after | type) == "object")
+              | select((.change.after | has("tags_all")) | not)
+              | select((.change.after.tags | type) == "object")] | length
+          ' "$RUNNER_TEMP/plan.json")
+
+          rm -f "$RUNNER_TEMP/plan.json"
+
+          if [[ -n "$missing" ]]; then
+            echo "::error::These resources are missing a mandatory tag (Team, Service, Environment, CostCentre):"
+            echo "$missing"
+            exit 1
+          fi
+
+          echo "All planned resources that support tags have the four mandatory tags."
+          echo "${partly} resources set their own tags, so only their own tags were checked for empty values."
+
+      - name: Generate plan summary
+        id: summary
+        run: |
+          SUMMARY=$(terraform show -json tfplan | jq -r '
+            [.resource_changes[]? |
+            select(.change.actions != ["no-op"])] |
+            if length == 0 then
+              "No resource changes."
+            else
+              .[] |
+              "\(.address | split("[")[0]): \(.change.actions | join(", "))"
+            end
+          ')
+
+          TOTALS=$(terraform show -json tfplan | jq -r '
+            [.resource_changes[]? | select(.change.actions != ["no-op"]) | .change.actions | join(", ")]
+            | group_by(.)
+            | map("\(.[0]): \(length)")
+            | join(" | ")
+          ')
+          SUMMARY="Totals: ${TOTALS:-no changes}"$'\n\n'"$SUMMARY"
+
+          {
+            echo "plan-summary<<EOF"
+            echo "$SUMMARY"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Terraform Plan Summary"
+            echo '```text'
+            echo "$SUMMARY"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Generate Terraform plan metadata
+        if: github.event.pull_request.base.ref == 'main' && (inputs.working-directory || 'terraform/platform') == 'terraform/platform'
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory || 'terraform/platform' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          PLAN_SHA=$(sha256sum tfplan | awk '{print $1}')
+          TERRAFORM_VERSION=$(terraform version -json | jq -r '.terraform_version')
+
+          jq -n \
+            --arg tree "$TREE_SHA" \
+            --arg version "$TERRAFORM_VERSION" \
+            --arg directory "$WORKING_DIRECTORY" \
+            --arg checksum "$PLAN_SHA" \
+            --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg pr_number "$PR_NUMBER" \
+            --arg head_sha "$PR_HEAD_SHA" \
+            --arg base_sha "$PR_BASE_SHA" \
+            '{
+              tree_sha: $tree,
+              terraform_version: $version,
+              working_directory: $directory,
+              plan_sha256: $checksum,
+              run_id: $run_id,
+              run_attempt: $run_attempt,
+              repository: $repository,
+              pr_number: $pr_number,
+              head_sha: $head_sha,
+              base_sha: $base_sha
+            }' > metadata.json
+
+      - name: Encrypt Terraform plan artifact
+        if: github.event.pull_request.base.ref == 'main' && (inputs.working-directory || 'terraform/platform') == 'terraform/platform'
+        env:
+          TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          if [[ ! "$TF_PLAN_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]; then
+            echo "::error::Terraform plan encryption key is missing or invalid"
+            exit 1
+          fi
+
+          command -v gpg > /dev/null
+
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+
+          tar -czf terraform-plan.tar.gz tfplan metadata.json
+
+          printf '%s\n' "$TF_PLAN_ENCRYPTION_KEY" |
+            gpg \
+              --batch \
+              --yes \
+              --no-symkey-cache \
+              --pinentry-mode loopback \
+              --passphrase-fd 0 \
+              --symmetric \
+              --cipher-algo AES256 \
+              --s2k-mode 3 \
+              --s2k-digest-algo SHA256 \
+              --force-mdc \
+              --output terraform-plan.tar.gz.gpg \
+              terraform-plan.tar.gz
+
+          test -s terraform-plan.tar.gz.gpg
+
+          rm -f terraform-plan.tar.gz tfplan metadata.json
+
+          echo "Terraform plan artifact encrypted successfully"
+
+      - name: Upload encrypted Terraform plan artifact
+        if: github.event.pull_request.base.ref == 'main' && (inputs.working-directory || 'terraform/platform') == 'terraform/platform'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: terraform-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: terraform/platform/terraform-plan.tar.gz.gpg
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Clean up Terraform plan
+        if: always()
+        run: |
+          rm -f tfplan metadata.json
+          rm -f terraform-plan.tar.gz
+          rm -f terraform-plan.tar.gz.gpg
+          rm -f "$RUNNER_TEMP/terraform-plan.log"
+
+  publish-plan:
+    name: Publish Terraform Plan
+    needs: validate
+    runs-on: ubuntu-latest
+
+    permissions:
+      pull-requests: write
+
+    steps:
+      - name: Post plan summary on pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PLAN_SUMMARY: ${{ needs.validate.outputs.plan-summary }}
+        run: |
+          {
+            echo "## Terraform Plan Summary"
+            echo
+            echo '```text'
+            printf '%s\n' "$PLAN_SUMMARY"
+            echo '```'
+          } | gh pr comment "$PR_NUMBER" \
+            --repo "$GITHUB_REPOSITORY" \
+            --body-file -

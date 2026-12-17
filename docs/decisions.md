@@ -357,6 +357,21 @@ The automation must safely handle repeated requests, interruptions and temporary
 
 Invalid requests and permanent failures stop the workflow and report actionable errors.
 
+### Checkpoint Locking, Duplicate Prevention and Failure Recovery
+
+- **Checkpointing:** Workflow progress is stored in Amazon S3 so that interrupted or failed provisioning workflows can resume without starting from scratch.
+
+- **Locking:** Concurrent provisioning requests for the same service must be prevented to avoid resource conflicts.
+
+- **Duplicate prevention:** Each service uses a unique identifier. Provisioning operations must be idempotent and check whether resources already exist before creating them.
+
+- **Failure recovery:** Workflows resume from the last verified successful checkpoint and reconcile recorded progress against existing resources.
+
+- **Retry strategy:** Temporary failures are handled using bounded retries with exponential backoff. Permanent failures stop the workflow and report actionable errors.
+
+The exact locking mechanism and checkpoint reconciliation following infrastructure teardown remain subject to confirmation.
+
+
 ### Alternatives and Trade-offs
 
 | Option | Advantages | Disadvantages |
@@ -462,6 +477,92 @@ An approved exception process could provide flexibility without weakening the st
 
 Budget alerts provide spending visibility but do not automatically prevent overspending. Preventive restrictions and teardown are therefore also required.
 
+
+### AWS Cost Estimate
+
+The total AWS budget for the project is $200. The initial
+estimate focuses on the development environment in the
+London region (eu-west-2).
+
+The AWS Pricing Calculator initially produced an estimate
+of $222.62 using mixed monthly and custom usage durations.
+Some infrastructure services were calculated using 730
+running hours per month.
+
+The costs have been adjusted for the remaining three weeks
+of development, using 120 billable hours as a planning
+baseline for temporary infrastructure.
+
+| AWS Resource | Estimated Cost (USD) |
+|---|---:|
+| EC2 (1 x t3.medium) | $5.66 |
+| EBS (20 GB gp3) | $0.30 |
+| EKS Control Plane | $12.00 |
+| Regional NAT Gateway | $18.00 |
+| NAT Data Processing | $0.50 |
+| NAT Public IPv4 Addresses | $1.80 |
+| Network Load Balancer | $3.18 |
+| NLB Traffic Processing | $0.06 |
+| NLB Public IPv4 Addresses | $1.80 |
+| S3 | $0.03 |
+| ECR | $0.35 |
+| SQS | $0.04 |
+| Secrets Manager | $1.45 |
+| CloudWatch | $1.01 |
+| **Total Estimated Cost** | **$46.18** |
+| **Project Budget** | **$200.00** |
+| **Remaining Unallocated Budget** | **$153.82** |
+
+RDS is not required and has been excluded from the estimate.
+Production infrastructure costs will be estimated separately.
+
+### Infrastructure Uptime and Teardown
+
+Three cost-saving options were considered:
+
+1. Run the development infrastructure continuously (24/7).
+2. Limit infrastructure usage to weekday working hours.
+3. Use a CI/CD Terraform destroy workflow to remove
+   temporary infrastructure when idle.
+
+**Decision:** Option 3 has been selected as the primary
+cost-saving strategy.
+
+Development infrastructure will be provisioned when needed
+and destroyed when no longer required through a CI/CD
+Terraform destroy workflow.
+
+Persistent resources, including S3 and ECR, will be retained
+between deployments. The Butcher application is also intended
+to be retained, with its infrastructure requirements subject
+to confirmation.
+
+The destroy workflow must protect persistent resources
+and must not affect production or required shared resources.
+
+### Cost Assumptions and Limitations
+
+- Development environment only.
+- London region (eu-west-2).
+- One t3.medium worker node.
+- Three weeks of development, excluding the first week.
+- 120 billable hours as the planning baseline.
+- Persistent resource storage calculated over 21 days.
+- Regional NAT Gateway estimated across three availability zones.
+- Storage, traffic and API usage figures are provisional.
+- Additional unconfirmed charges and taxes are excluded.
+
+The actual cost depends on infrastructure uptime, resource
+usage and the frequency of Terraform destroy operations.
+
+The EBS estimate assumes the volume is deleted during
+teardown. If the volume is retained, storage charges
+will continue.
+
+The exact destroy workflow trigger and resource retention
+configuration remain subject to confirmation.
+
+
 ## 6. Stakeholder Requirements
 
 | Stakeholder | How the architecture addresses their needs |
@@ -519,6 +620,7 @@ A secure, reliable and repeatable developer self-service platform that:
 - [Golden Path Requirements](https://github.com/codercohq/golden-path)
 - [Linkly Company Background](https://github.com/codercohq/golden-path/blob/main/linkly/company.md)
 - [Stakeholder Interviews](https://github.com/codercohq/golden-path/blob/main/linkly/interviews.md)
+- [Cost Estimate AWS Link](https://calculator.aws/#/estimate?utm_source=chatgpt.com&id=4ec2b98286ced72ed2d09876228e2194cff52ae0)
 
 
 

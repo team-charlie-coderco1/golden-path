@@ -1,0 +1,223 @@
+locals {
+  platform_role_arns = [
+    "arn:aws:iam::673664038538:role/linkly-platform-eks-cluster-role",
+    "arn:aws:iam::673664038538:role/linkly-platform-eks-node-role",
+    "arn:aws:iam::673664038538:role/linkly-platform-role"
+  ]
+
+  platform_cluster_arn = "arn:aws:eks:eu-west-2:673664038538:cluster/linkly-platform"
+}
+
+resource "aws_iam_role_policy" "apply_provisioning" {
+  name = "team-charlie-terraform-apply-provisioning"
+  role = aws_iam_role.terraform_apply.name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "EC2Discovery"
+        Effect   = "Allow"
+        Action   = ["ec2:Describe*"]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = "eu-west-2"
+          }
+        }
+      },
+      {
+        Sid    = "NetworkProvisioning"
+        Effect = "Allow"
+        Action = [
+          "ec2:CreateVpc",
+          "ec2:DeleteVpc",
+          "ec2:ModifyVpcAttribute",
+          "ec2:CreateSubnet",
+          "ec2:DeleteSubnet",
+          "ec2:ModifySubnetAttribute",
+          "ec2:CreateInternetGateway",
+          "ec2:DeleteInternetGateway",
+          "ec2:AttachInternetGateway",
+          "ec2:DetachInternetGateway",
+          "ec2:CreateRouteTable",
+          "ec2:DeleteRouteTable",
+          "ec2:AssociateRouteTable",
+          "ec2:DisassociateRouteTable",
+          "ec2:ReplaceRouteTableAssociation",
+          "ec2:CreateRoute",
+          "ec2:ReplaceRoute",
+          "ec2:DeleteRoute",
+          "ec2:CreateNatGateway",
+          "ec2:DeleteNatGateway",
+          "ec2:AssociateNatGatewayAddress",
+          "ec2:DisassociateNatGatewayAddress",
+          "ec2:AllocateAddress",
+          "ec2:ReleaseAddress",
+          "ec2:CreateTags",
+          "ec2:DeleteTags"
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = "eu-west-2"
+          }
+        }
+      },
+      {
+        Sid    = "EKSDiscovery"
+        Effect = "Allow"
+        Action = [
+          "eks:DescribeClusterVersions",
+          "eks:DescribeAddonVersions",
+          "eks:DescribeAddonConfiguration",
+          "eks:ListClusters",
+          "eks:ListAccessPolicies"
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = "eu-west-2"
+          }
+        }
+      },
+      {
+        Sid    = "EKSProvisioning"
+        Effect = "Allow"
+        Action = [
+          "eks:CreateCluster",
+          "eks:DescribeCluster",
+          "eks:UpdateClusterConfig",
+          "eks:UpdateClusterVersion",
+          "eks:DeleteCluster",
+          "eks:DescribeUpdate",
+          "eks:ListUpdates",
+          "eks:CreateNodegroup",
+          "eks:DescribeNodegroup",
+          "eks:UpdateNodegroupConfig",
+          "eks:UpdateNodegroupVersion",
+          "eks:DeleteNodegroup",
+          "eks:ListNodegroups",
+          "eks:CreateAddon",
+          "eks:DescribeAddon",
+          "eks:UpdateAddon",
+          "eks:DeleteAddon",
+          "eks:ListAddons",
+          "eks:CreateAccessEntry",
+          "eks:DescribeAccessEntry",
+          "eks:UpdateAccessEntry",
+          "eks:DeleteAccessEntry",
+          "eks:ListAccessEntries",
+          "eks:AssociateAccessPolicy",
+          "eks:DisassociateAccessPolicy",
+          "eks:ListAssociatedAccessPolicies",
+          "eks:CreatePodIdentityAssociation",
+          "eks:DescribePodIdentityAssociation",
+          "eks:UpdatePodIdentityAssociation",
+          "eks:DeletePodIdentityAssociation",
+          "eks:ListPodIdentityAssociations",
+          "eks:TagResource",
+          "eks:UntagResource",
+          "eks:ListTagsForResource"
+        ]
+        Resource = [
+          local.platform_cluster_arn,
+          "arn:aws:eks:eu-west-2:673664038538:nodegroup/linkly-platform/*",
+          "arn:aws:eks:eu-west-2:673664038538:addon/linkly-platform/*",
+          "arn:aws:eks:eu-west-2:673664038538:access-entry/linkly-platform/*",
+          "arn:aws:eks:eu-west-2:673664038538:podidentityassociation/linkly-platform/*"
+        ]
+      },
+      {
+        Sid    = "PlatformRoleManagement"
+        Effect = "Allow"
+        Action = [
+          "iam:CreateRole",
+          "iam:GetRole",
+          "iam:DeleteRole",
+          "iam:UpdateRole",
+          "iam:UpdateAssumeRolePolicy",
+          "iam:ListRolePolicies",
+          "iam:ListAttachedRolePolicies",
+          "iam:ListInstanceProfilesForRole",
+          "iam:ListRoleTags",
+          "iam:TagRole",
+          "iam:UntagRole"
+        ]
+        Resource = local.platform_role_arns
+      },
+      {
+        Sid    = "ApprovedPolicyAttachments"
+        Effect = "Allow"
+        Action = [
+          "iam:AttachRolePolicy",
+          "iam:DetachRolePolicy"
+        ]
+        Resource = local.platform_role_arns
+        Condition = {
+          ArnEquals = {
+            "iam:PolicyARN" = [
+              "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
+              "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
+              "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",
+              "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"
+            ]
+          }
+        }
+      },
+      {
+        Sid      = "PassClusterRole"
+        Effect   = "Allow"
+        Action   = "iam:PassRole"
+        Resource = local.platform_role_arns[0]
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = "eks.amazonaws.com"
+          }
+        }
+      },
+      {
+        Sid      = "PassNodeRole"
+        Effect   = "Allow"
+        Action   = "iam:PassRole"
+        Resource = local.platform_role_arns[1]
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = [
+              "eks.amazonaws.com",
+              "ec2.amazonaws.com"
+            ]
+          }
+        }
+      },
+      {
+        Sid      = "PassPodIdentityRole"
+        Effect   = "Allow"
+        Action   = "iam:PassRole"
+        Resource = local.platform_role_arns[2]
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = "pods.eks.amazonaws.com"
+          }
+        }
+      },
+      {
+        Sid    = "EKSServiceLinkedRoles"
+        Effect = "Allow"
+        Action = "iam:CreateServiceLinkedRole"
+        Resource = [
+          "arn:aws:iam::673664038538:role/aws-service-role/eks.amazonaws.com/*",
+          "arn:aws:iam::673664038538:role/aws-service-role/eks-nodegroup.amazonaws.com/*"
+        ]
+        Condition = {
+          StringEquals = {
+            "iam:AWSServiceName" = [
+              "eks.amazonaws.com",
+              "eks-nodegroup.amazonaws.com"
+            ]
+          }
+        }
+      }
+    ]
+  })
+}
