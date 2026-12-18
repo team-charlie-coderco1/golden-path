@@ -23,6 +23,10 @@ on:
         description: "Tagged image URI"
         value: ${{ jobs.publish.outputs.image-uri }}
 
+      digest:
+        description: "Published image digest"
+        value: ${{ jobs.publish.outputs.image-digest }}
+
       image-digest:
         description: "Published image digest"
         value: ${{ jobs.publish.outputs.image-digest }}
@@ -39,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
 
     permissions:
       contents: read
@@ -52,10 +56,11 @@ jobs:
       AWS_REGION: eu-west-2
       ECR_REPOSITORY: ${{ inputs.ecr-repository }}
       AWS_ACCOUNT_ID: ${{ inputs.aws-account-id }}
-      IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      IMAGE_TAG: ${{ github.sha }}
 
     steps:
       - name: Validate inputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
           set -euo pipefail
@@ -75,26 +80,32 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build container image
-        shell: bash
-        run: |
-          set -euo pipefail
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-          docker build \
-            --platform linux/amd64 \
-            --tag "service-build:${IMAGE_TAG}" \
-            .
+      - name: Build container image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: service-build:${{ env.IMAGE_TAG }}
+          load: true
+          push: false
+          cache-from: type=gha,scope=service-build-${{ inputs.ecr-repository }}
+          cache-to: type=gha,mode=max,scope=service-build-${{ inputs.ecr-repository }}
 
       # TEAMCHARLI-42: Add the vulnerability scan gate
       # and SBOM generation here, before publishing.
 
       - name: Save container image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
           set -euo pipefail
           docker save "service-build:${IMAGE_TAG}" -o image.tar
 
       - name: Upload container image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -108,6 +119,12 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    concurrency:
+      group: ecr-publish-${{ inputs.aws-account-id }}-${{ inputs.ecr-repository }}-${{ github.sha }}
+      cancel-in-progress: false
 
     permissions:
       id-token: write
@@ -166,15 +183,34 @@ jobs:
           REPOSITORY_URI="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}"
           IMAGE_URI="${REPOSITORY_URI}:${IMAGE_TAG}"
 
-          docker tag "service-build:${IMAGE_TAG}" "$IMAGE_URI"
-          docker push "$IMAGE_URI"
+          lookup_digest() {
+            aws ecr describe-images \
+              --region "$AWS_REGION" \
+              --repository-name "$ECR_REPOSITORY" \
+              --image-ids "imageTag=${IMAGE_TAG}" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text
+          }
 
-          DIGEST=$(aws ecr describe-images \
-            --region "$AWS_REGION" \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-ids "imageTag=${IMAGE_TAG}" \
-            --query 'imageDetails[0].imageDigest' \
-            --output text)
+          ERROR_FILE=$(mktemp)
+          trap 'rm -f "$ERROR_FILE"' EXIT
+
+          if DIGEST=$(lookup_digest 2>"$ERROR_FILE"); then
+            echo "Image already exists. Skipping push."
+
+          elif grep -Fq '(ImageNotFoundException)' "$ERROR_FILE"; then
+            echo "Image does not exist. Publishing image."
+
+            docker tag "service-build:${IMAGE_TAG}" "$IMAGE_URI"
+            docker push "$IMAGE_URI"
+
+            DIGEST=$(lookup_digest)
+
+          else
+            echo "::error::Unable to determine whether image exists"
+            cat "$ERROR_FILE" >&2
+            exit 1
+          fi
 
           if [[ ! "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "::error::Invalid image digest returned by ECR"
