@@ -158,6 +158,45 @@ This document records the key architectural decisions made when designing Linkly
 - Consumers must handle retries, duplicate message delivery and failed messages.
 - A dead-letter queue (DLQ) should capture messages that repeatedly fail processing.
 
+### GitHub App authentication and repository creation
+
+The Front Door uses the `team-charlie-front-door` GitHub App
+to authenticate using short-lived installation tokens instead
+of personal access tokens.
+
+The repository creation test requests the following permissions:
+
+| Permission | Access | Purpose |
+|---|---|---|
+| Administration | Write | Create repositories from the Go template. |
+| Contents | Read | Read and verify template files. |
+| Metadata | Read | Retrieve repository information. |
+
+Pull request permissions and contents write access are not
+requested by the test workflow.
+
+#### Verification
+
+The `test-github-app.yml` workflow is manually triggered
+from `main`.
+
+The first run must create a private repository named
+`live-11-app-test` from `golden-path-go-template` and verify
+that README.md and .gitignore exist.
+
+The second run must return the same repository ID without
+creating another repository.
+
+#### Organisation setup
+
+The GitHub App is installed within the team-charlie-coderco1
+organisation. A migration from a personal account is therefore
+not required.
+
+**Status:** Implementation complete. Live authentication,
+repository creation, idempotency and minimum permissions
+remain pending verification.
+
  ## 9. Background Workers & AWS Access
 
 Background workers run as Kubernetes Deployments and consume messages directly from their designated SQS queues.
