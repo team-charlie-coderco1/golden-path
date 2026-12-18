@@ -40,3 +40,5 @@ module "pod_identity" {
   service_account = var.pod_identity_service_account
   eks_cluster_arn = module.eks.eks_cluster_arn
 } # retry 2 after oidc fix
+
+# Trigger platform rebuild for 18 December live verification.
