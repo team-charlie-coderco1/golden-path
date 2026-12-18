@@ -16,6 +16,41 @@ resource "aws_iam_role_policy" "apply_provisioning" {
     Version = "2012-10-17"
     Statement = [
       {
+        Sid    = "ServiceBucketManagement"
+        Effect = "Allow"
+        Action = [
+          "s3:CreateBucket",
+          "s3:DeleteBucket",
+          "s3:ListBucket",
+          "s3:GetBucketLocation",
+          "s3:GetBucketTagging",
+          "s3:PutBucketTagging",
+          "s3:GetBucketPublicAccessBlock",
+          "s3:PutBucketPublicAccessBlock",
+          "s3:GetEncryptionConfiguration",
+          "s3:PutEncryptionConfiguration",
+          "s3:GetBucketVersioning",
+          "s3:GetBucketAcl",
+          "s3:GetBucketPolicy",
+          "s3:GetBucketPolicyStatus",
+          "s3:GetBucketOwnershipControls",
+          "s3:GetBucketObjectLockConfiguration",
+          "s3:GetBucketCORS",
+          "s3:GetBucketWebsite",
+          "s3:GetLifecycleConfiguration",
+          "s3:GetReplicationConfiguration",
+          "s3:GetBucketLogging",
+          "s3:GetAccelerateConfiguration",
+          "s3:GetBucketRequestPayment"
+        ]
+        Resource = "arn:aws:s3:::linkly-svc-*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = "eu-west-2"
+          }
+        }
+      },
+      {
         Sid      = "EC2Discovery"
         Effect   = "Allow"
         Action   = ["ec2:Describe*"]
