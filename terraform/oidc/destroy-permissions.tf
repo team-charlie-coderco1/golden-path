@@ -102,10 +102,12 @@ output "destroy_role_arn" {
 locals {
   destroy_cluster_arn = "arn:aws:eks:eu-west-2:673664038538:cluster/linkly-platform"
 
+  # The cert-manager role is LAST so the earlier positions do not move.
   destroy_platform_role_arns = [
     "arn:aws:iam::673664038538:role/linkly-platform-eks-cluster-role",
     "arn:aws:iam::673664038538:role/linkly-platform-eks-node-role",
     "arn:aws:iam::673664038538:role/linkly-platform-role",
+    "arn:aws:iam::673664038538:role/linkly-platform-cert-manager-role",
   ]
 }
 
@@ -150,6 +152,7 @@ resource "aws_iam_role_policy" "destroy_discovery" {
         Effect = "Allow"
         Action = [
           "iam:GetRole",
+          "iam:GetRolePolicy",
           "iam:ListRolePolicies",
           "iam:ListAttachedRolePolicies",
           "iam:ListInstanceProfilesForRole",
@@ -221,6 +224,23 @@ resource "aws_iam_role_policy" "destroy_execution" {
           }
         }
       },
+      {
+
+        # Terraform disassociates an Elastic IP before releasing it. The address
+        # itself is allowed in NetworkDestruction above (linkly-* only). This
+        # covers the network interface it is attached to, which has no Name tag.
+        # Found when the destroy run failed with UnauthorizedOperation on
+        # ec2:DisassociateAddress (2026-12-18).
+        Sid      = "ElasticIPDisassociationInterface"
+        Effect   = "Allow"
+        Action   = ["ec2:DisassociateAddress"]
+        Resource = "arn:aws:ec2:eu-west-2:673664038538:network-interface/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = "eu-west-2"
+          }
+        }
+      },
 
 
       {
@@ -250,6 +270,13 @@ resource "aws_iam_role_policy" "destroy_execution" {
           "iam:DetachRolePolicy"
         ]
         Resource = local.destroy_platform_role_arns
+      },
+      {
+        # Added for cert-manager: delete the one inline policy on that one role.
+        Sid      = "CertManagerInlinePolicyDestruction"
+        Effect   = "Allow"
+        Action   = ["iam:DeleteRolePolicy"]
+        Resource = local.destroy_platform_role_arns[3]
       },
       {
         Sid    = "ProtectFoundationalIAM"

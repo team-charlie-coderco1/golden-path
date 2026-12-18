@@ -2,7 +2,8 @@ locals {
   platform_role_arns = [
     "arn:aws:iam::673664038538:role/linkly-platform-eks-cluster-role",
     "arn:aws:iam::673664038538:role/linkly-platform-eks-node-role",
-    "arn:aws:iam::673664038538:role/linkly-platform-role"
+    "arn:aws:iam::673664038538:role/linkly-platform-role",
+    "arn:aws:iam::673664038538:role/linkly-platform-cert-manager-role"
   ]
 
   platform_cluster_arn = "arn:aws:eks:eu-west-2:673664038538:cluster/linkly-platform"
@@ -200,6 +201,29 @@ resource "aws_iam_role_policy" "apply_provisioning" {
             "iam:PassedToService" = "pods.eks.amazonaws.com"
           }
         }
+      },
+      {
+        # Added for cert-manager (DNS-01 challenge through Route 53).
+        Sid      = "PassCertManagerRole"
+        Effect   = "Allow"
+        Action   = "iam:PassRole"
+        Resource = local.platform_role_arns[3]
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = "pods.eks.amazonaws.com"
+          }
+        }
+      },
+      {
+        # Added for cert-manager: the one inline policy on that one role.
+        Sid    = "CertManagerInlinePolicy"
+        Effect = "Allow"
+        Action = [
+          "iam:PutRolePolicy",
+          "iam:GetRolePolicy",
+          "iam:DeleteRolePolicy"
+        ]
+        Resource = local.platform_role_arns[3]
       },
       {
         # Changed: allow both ARN forms. If a service-linked role does not exist yet,
