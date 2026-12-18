@@ -225,17 +225,16 @@ resource "aws_iam_role_policy" "destroy_execution" {
         }
       },
       {
-        # Added: Terraform disassociates an Elastic IP before releasing it.
-        # Releasing stays limited to linkly-* addresses (NetworkDestruction above).
+
+        # Terraform disassociates an Elastic IP before releasing it. The address
+        # itself is allowed in NetworkDestruction above (linkly-* only). This
+        # covers the network interface it is attached to, which has no Name tag.
         # Found when the destroy run failed with UnauthorizedOperation on
         # ec2:DisassociateAddress (2026-12-18).
-        Sid    = "ElasticIPDisassociation"
-        Effect = "Allow"
-        Action = ["ec2:DisassociateAddress"]
-        Resource = [
-          "arn:aws:ec2:eu-west-2:673664038538:elastic-ip/*",
-          "arn:aws:ec2:eu-west-2:673664038538:network-interface/*"
-        ]
+        Sid      = "ElasticIPDisassociationInterface"
+        Effect   = "Allow"
+        Action   = ["ec2:DisassociateAddress"]
+        Resource = "arn:aws:ec2:eu-west-2:673664038538:network-interface/*"
         Condition = {
           StringEquals = {
             "aws:RequestedRegion" = "eu-west-2"
