@@ -198,6 +198,7 @@ resource "aws_iam_role_policy" "destroy_execution" {
           "ec2:DisassociateRouteTable",
           "ec2:DeleteRoute",
           "ec2:DeleteNatGateway",
+          "ec2:DisassociateAddress",
           "ec2:ReleaseAddress"
         ]
 
