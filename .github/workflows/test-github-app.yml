@@ -1,0 +1,118 @@
+name: Test GitHub App
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-11-github-app-test
+  cancel-in-progress: false
+
+env:
+  OWNER: team-charlie-coderco1
+  TEMPLATE: golden-path-go-template
+  REPO_NAME: live-11-app-test
+
+jobs:
+  test-repository-creation:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ secrets.FRONT_DOOR_APP_ID }}
+          private-key: ${{ secrets.FRONT_DOOR_APP_PRIVATE_KEY }}
+          owner: team-charlie-coderco1
+          permission-administration: write
+          permission-contents: read
+
+      - name: Verify authentication
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+
+          gh api installation/repositories \
+            --jq '.repositories[].full_name'
+
+          echo "GitHub App authentication successful"
+
+      - name: Create or retrieve test repository
+        id: repository
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+
+          ERROR_FILE="$RUNNER_TEMP/repository-error.log"
+
+          if REPO_ID=$(gh api "repos/$OWNER/$REPO_NAME" \
+            --jq '.id' 2>"$ERROR_FILE"); then
+
+            echo "Repository already exists. Skipping creation."
+
+          elif grep -q 'HTTP 404' "$ERROR_FILE"; then
+
+            echo "Repository not found or inaccessible."
+
+            REPO_ID=$(gh api --method POST \
+              "repos/$OWNER/$TEMPLATE/generate" \
+              -f owner="$OWNER" \
+              -f name="$REPO_NAME" \
+              -F private=true \
+              --jq '.id')
+
+            echo "Repository created successfully."
+
+          else
+            cat "$ERROR_FILE" >&2
+            exit 1
+          fi
+
+          echo "Repository ID: $REPO_ID"
+          echo "repository-id=$REPO_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Verify repository and template files
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          EXPECTED_ID: ${{ steps.repository.outputs.repository-id }}
+        run: |
+          set -euo pipefail
+
+          ACTUAL_ID=$(gh api "repos/$OWNER/$REPO_NAME" \
+            --jq '.id')
+
+          test "$ACTUAL_ID" = "$EXPECTED_ID"
+
+          PRIVATE=$(gh api "repos/$OWNER/$REPO_NAME" \
+            --jq '.private')
+
+          test "$PRIVATE" = "true"
+
+          for FILE in README.md .gitignore; do
+            gh api "repos/$OWNER/$REPO_NAME/contents/$FILE" \
+              --silent
+
+            echo "Verified template file: $FILE"
+          done
+
+          echo "Repository verification successful"
+
+      - name: Publish test summary
+        env:
+          REPO_ID: ${{ steps.repository.outputs.repository-id }}
+        run: |
+          {
+            echo "## GitHub App test results"
+            echo "- Authentication: Passed"
+            echo "- Repository: $OWNER/$REPO_NAME"
+            echo "- Repository ID: $REPO_ID"
+            echo "- Private repository: Verified"
+            echo "- Template files: Verified"
+          } >> "$GITHUB_STEP_SUMMARY"
