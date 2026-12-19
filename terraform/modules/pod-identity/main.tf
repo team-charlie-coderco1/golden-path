@@ -66,3 +66,11 @@ resource "aws_iam_role_policy_attachment" "named_workload" {
   role       = aws_iam_role.workload.name
   policy_arn = each.value
 }
+
+resource "aws_iam_role_policy" "inline" {
+  count = var.inline_policy_json == null ? 0 : 1
+
+  name   = "${var.role_name}-inline"
+  role   = aws_iam_role.workload.name
+  policy = var.inline_policy_json
+}

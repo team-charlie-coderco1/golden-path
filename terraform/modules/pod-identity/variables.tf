@@ -46,3 +46,9 @@ variable "named_policy_arns" {
   type        = map(string)
   default     = {}
 }
+
+variable "inline_policy_json" {
+  description = "Optional inline IAM policy (JSON) for this workload role"
+  type        = string
+  default     = null
+}
