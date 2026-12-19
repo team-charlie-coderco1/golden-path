@@ -113,7 +113,7 @@ jobs:
               (.change.actions == ["read"]) or
               (
                 .change.actions == ["delete"] and
-                (.module_address // "" | test("^module\\.(vpc|iam|eks|pod_identity)$")) and
+                (.module_address // "" | test("^module\\.(vpc|iam|eks|pod_identity|pod_identity_cert_manager)$")) and
                 .type != "aws_iam_openid_connect_provider" and
                 .type != "aws_s3_bucket" and
                 .type != "aws_s3_bucket_policy" and
@@ -123,7 +123,8 @@ jobs:
                   (.change.before.name | IN(
                     "linkly-platform-eks-cluster-role",
                     "linkly-platform-eks-node-role",
-                    "linkly-platform-role"
+                    "linkly-platform-role",
+                    "linkly-platform-cert-manager-role"
                   ))
                 )
               )
