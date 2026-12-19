@@ -39,6 +39,37 @@ module "pod_identity" {
   namespace       = var.pod_identity_namespace
   service_account = var.pod_identity_service_account
   eks_cluster_arn = module.eks.eks_cluster_arn
-} # retry 2 after oidc fix
+}
 
-# Trigger platform rebuild for 18 December live verification.
+data "aws_iam_policy_document" "cert_manager_dns" {
+  statement {
+    sid       = "ChangeChallengeRecords"
+    actions   = ["route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets"]
+    resources = ["arn:aws:route53:::hostedzone/${var.route53_zone_id}"]
+
+    # Hardening: only TXT records (the _acme-challenge ones). If a challenge
+    # fails with AccessDenied, remove this condition first.
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsRecordTypes"
+      values   = ["TXT"]
+    }
+  }
+
+  statement {
+    sid       = "WaitForChange"
+    actions   = ["route53:GetChange"]
+    resources = ["arn:aws:route53:::change/*"]
+  }
+}
+
+module "pod_identity_cert_manager" {
+  source             = "../modules/pod-identity"
+  cluster_name       = var.cluster_name
+  role_name          = "linkly-platform-cert-manager-role"
+  namespace          = "cert-manager"
+  service_account    = "cert-manager"
+  eks_cluster_arn    = module.eks.eks_cluster_arn
+  default_tags       = var.default_tags
+  inline_policy_json = data.aws_iam_policy_document.cert_manager_dns.json
+}
