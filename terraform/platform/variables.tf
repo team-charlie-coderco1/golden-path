@@ -117,3 +117,9 @@ variable "admin_principal_arns" {
   description = "The ARNs of the admin principals for the EKS cluster"
   type        = list(string)
 }
+
+variable "route53_zone_id" {
+  description = "Hosted zone cert-manager may change records in (DNS-01 challenge)"
+  type        = string
+  default     = "Z06302521ATROHEMMNL9J"
+}
