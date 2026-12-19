@@ -1,0 +1,66 @@
+name: Terraform Services
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "terraform/services/**"
+
+  push:
+    branches: [main]
+    paths:
+      - "terraform/services/**"
+
+permissions: {}
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    outputs:
+      directory: ${{ steps.service.outputs.working-directory }}
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect service
+        id: service
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash scripts/detect-service.sh "$BASE_SHA" HEAD
+
+  plan:
+    if: github.event_name == 'pull_request'
+    needs: detect
+
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+
+    uses: ./.github/workflows/terraform-validation.yml
+    with:
+      working-directory: ${{ needs.detect.outputs.directory }}
+    secrets:
+      TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
+
+  apply:
+    if: github.event_name == 'push'
+    needs: detect
+
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+      pull-requests: read
+
+    uses: ./.github/workflows/terraform-apply.yml
+    with:
+      working-directory: ${{ needs.detect.outputs.directory }}
+    secrets:
+      TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}

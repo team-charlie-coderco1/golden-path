@@ -64,6 +64,13 @@ jobs:
             exit 1
           fi
 
+      - name: Verify Terraform directory
+        working-directory: .
+        env:
+          DIRECTORY: ${{ inputs.working-directory || 'terraform/platform' }}
+        run: |
+          [[ "$DIRECTORY" == "terraform/platform" || "$DIRECTORY" =~ ^terraform/services/[a-z0-9][a-z0-9-]*/(dev|prod)$ ]]
+
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -109,7 +116,14 @@ jobs:
           role-session-name: terraform-plan-${{ github.run_id }}
 
       - name: Initialise Terraform remote backend
-        run: terraform init -input=false -reconfigure -lockfile=readonly
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory || 'terraform/platform' }}
+        run: |
+          if [[ "$WORKING_DIRECTORY" == terraform/services/* ]]; then
+            terraform init -input=false -reconfigure -lockfile=readonly -backend-config="key=${WORKING_DIRECTORY#terraform/}/terraform.tfstate"
+          else
+            terraform init -input=false -reconfigure -lockfile=readonly
+          fi
 
       - name: Generate Terraform plan
         env:
@@ -207,7 +221,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate Terraform plan metadata
-        if: github.event.pull_request.base.ref == 'main' && (inputs.working-directory || 'terraform/platform') == 'terraform/platform'
+        if: github.event.pull_request.base.ref == 'main'
         env:
           WORKING_DIRECTORY: ${{ inputs.working-directory || 'terraform/platform' }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -246,7 +260,7 @@ jobs:
             }' > metadata.json
 
       - name: Encrypt Terraform plan artifact
-        if: github.event.pull_request.base.ref == 'main' && (inputs.working-directory || 'terraform/platform') == 'terraform/platform'
+        if: github.event.pull_request.base.ref == 'main'
         env:
           TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
         run: |
@@ -289,11 +303,11 @@ jobs:
           echo "Terraform plan artifact encrypted successfully"
 
       - name: Upload encrypted Terraform plan artifact
-        if: github.event.pull_request.base.ref == 'main' && (inputs.working-directory || 'terraform/platform') == 'terraform/platform'
+        if: github.event.pull_request.base.ref == 'main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: terraform-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: terraform/platform/terraform-plan.tar.gz.gpg
+          name: ${{ startsWith(inputs.working-directory, 'terraform/services/') && 'terraform-services-plan' || 'terraform-plan' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ inputs.working-directory || 'terraform/platform' }}/terraform-plan.tar.gz.gpg
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
