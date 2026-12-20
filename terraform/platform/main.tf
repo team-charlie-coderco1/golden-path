@@ -73,3 +73,34 @@ module "pod_identity_cert_manager" {
   default_tags       = var.default_tags
   inline_policy_json = data.aws_iam_policy_document.cert_manager_dns.json
 }
+
+data "aws_iam_policy_document" "external_dns" {
+  statement {
+    sid       = "ChangeRecords"
+    actions   = ["route53:ChangeResourceRecordSets"]
+    resources = ["arn:aws:route53:::hostedzone/${var.route53_zone_id}"]
+
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsRecordTypes"
+      values   = ["A", "AAAA", "CNAME", "TXT"]
+    }
+  }
+
+  statement {
+    sid       = "ReadZones"
+    actions   = ["route53:ListHostedZones", "route53:ListResourceRecordSets", "route53:ListTagsForResource"]
+    resources = ["*"]
+  }
+}
+
+module "pod_identity_external_dns" {
+  source             = "../modules/pod-identity"
+  cluster_name       = var.cluster_name
+  role_name          = "linkly-platform-external-dns-role"
+  namespace          = "external-dns"
+  service_account    = "external-dns"
+  eks_cluster_arn    = module.eks.eks_cluster_arn
+  default_tags       = var.default_tags
+  inline_policy_json = data.aws_iam_policy_document.external_dns.json
+}

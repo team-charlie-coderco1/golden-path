@@ -3,7 +3,8 @@ locals {
     "arn:aws:iam::673664038538:role/linkly-platform-eks-cluster-role",
     "arn:aws:iam::673664038538:role/linkly-platform-eks-node-role",
     "arn:aws:iam::673664038538:role/linkly-platform-role",
-    "arn:aws:iam::673664038538:role/linkly-platform-cert-manager-role"
+    "arn:aws:iam::673664038538:role/linkly-platform-cert-manager-role",
+    "arn:aws:iam::673664038538:role/linkly-platform-external-dns-role",
   ]
 
   platform_cluster_arn = "arn:aws:eks:eu-west-2:673664038538:cluster/linkly-platform"
@@ -224,6 +225,29 @@ resource "aws_iam_role_policy" "apply_provisioning" {
           "iam:DeleteRolePolicy"
         ]
         Resource = local.platform_role_arns[3]
+      },
+      {
+        # Added for ExternalDNS (creates the DNS records for the load balancer).
+        Sid      = "PassExternalDNSRole"
+        Effect   = "Allow"
+        Action   = "iam:PassRole"
+        Resource = local.platform_role_arns[4]
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = "pods.eks.amazonaws.com"
+          }
+        }
+      },
+      {
+        # Added for ExternalDNS: the one inline policy on that one role.
+        Sid    = "ExternalDNSInlinePolicy"
+        Effect = "Allow"
+        Action = [
+          "iam:PutRolePolicy",
+          "iam:GetRolePolicy",
+          "iam:DeleteRolePolicy"
+        ]
+        Resource = local.platform_role_arns[4]
       },
       {
         # Changed: allow both ARN forms. If a service-linked role does not exist yet,

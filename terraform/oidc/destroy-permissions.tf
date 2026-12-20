@@ -102,12 +102,14 @@ output "destroy_role_arn" {
 locals {
   destroy_cluster_arn = "arn:aws:eks:eu-west-2:673664038538:cluster/linkly-platform"
 
-  # The cert-manager role is LAST so the earlier positions do not move.
+  # New roles go LAST so the earlier positions do not move:
+  # [3] cert-manager, [4] ExternalDNS.
   destroy_platform_role_arns = [
     "arn:aws:iam::673664038538:role/linkly-platform-eks-cluster-role",
     "arn:aws:iam::673664038538:role/linkly-platform-eks-node-role",
     "arn:aws:iam::673664038538:role/linkly-platform-role",
     "arn:aws:iam::673664038538:role/linkly-platform-cert-manager-role",
+    "arn:aws:iam::673664038538:role/linkly-platform-external-dns-role",
   ]
 }
 
@@ -225,7 +227,6 @@ resource "aws_iam_role_policy" "destroy_execution" {
         }
       },
       {
-
         # Terraform disassociates an Elastic IP before releasing it. The address
         # itself is allowed in NetworkDestruction above (linkly-* only). This
         # covers the network interface it is attached to, which has no Name tag.
@@ -241,8 +242,6 @@ resource "aws_iam_role_policy" "destroy_execution" {
           }
         }
       },
-
-
       {
         Sid    = "EKSDestruction"
         Effect = "Allow"
@@ -277,6 +276,13 @@ resource "aws_iam_role_policy" "destroy_execution" {
         Effect   = "Allow"
         Action   = ["iam:DeleteRolePolicy"]
         Resource = local.destroy_platform_role_arns[3]
+      },
+      {
+        # Added for ExternalDNS: delete the one inline policy on that one role.
+        Sid      = "ExternalDNSInlinePolicyDestruction"
+        Effect   = "Allow"
+        Action   = ["iam:DeleteRolePolicy"]
+        Resource = local.destroy_platform_role_arns[4]
       },
       {
         Sid    = "ProtectFoundationalIAM"

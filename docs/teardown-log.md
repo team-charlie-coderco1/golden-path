@@ -15,9 +15,270 @@ How to tear down: see [`teardown.md`](teardown.md). About the check script: see 
 
 | Date | Started by | Approved by | Order followed | Run link | Result |
 |---|---|---|---|---|---|
-|17/12/2026 |Mohamed |Aamir |partly: no Argo apps existed (never installed), so the app-deletion step did not apply |https://github.com/team-charlie-coderco1/golden-path/actions/runs/50160768733|`CLEAN (exit 0)`after a second destroy run; the first left 3 Elastic IPs. |
-
+|17/12/2026 |Mohamed |Aamir |Partly: no Argo apps existed (never installed), so the app-deletion step did not apply |https://github.com/team-charlie-coderco1/golden-path/actions/runs/50160768733|`CLEAN (exit 0)`after a second destroy run; the first left 3 Elastic IPs. |
+18/12/2026  |Mohamed| Aamir |Partly: before-check at 21:03. Argo apps and the Traefik service were not deleted and waited on first, so the load balancer and its security group were left in the VPC and removed by hand. | https://github.com/team-charlie-coderco1/golden-path/actions/runs/50388261915 | CLEAN (exit 0) after two destroy runs and two manual deletions. Run 1 failed on ec2:DisassociateAddress (destroy role missing the permission; fix in PR #57 and #58. The classic load balancer and its k8s security group were deleted by hand. Run 2 succeeded.
+19/12/2026 | Aamir | Mohamed | Yes | https://github.com/team-charlie-coderco1/golden-path/actions/runs/50552885951 | `CLEAN (exit 0)`after a second destroy run; the first left 3 Elastic IPs. | 
 ---
+
+### 19-12-2026
+
+Stop time: 23:38
+
+Runs:
+
+- 23:18 destroy ran, but left 3 Elastic IPs in state.
+- 21:35 destroy re-run: green, state empty
+
+Manual:
+None
+
+Before:
+```
+scripts/verify-clean.sh 
+verify-clean  2026-12-19T23:12:25Z  region=eu-west-2  role=TeamCharlie-Engineer-Permission
+
+== Billable checks ==
+[LEFT ] EKS clusters
+          linkly-platform
+[LEFT ] NAT gateways
+          nat-17eec049b858b7f5c
+[LEFT ] Elastic IP addresses
+          eipalloc-0ad48bda1e38496e2
+          eipalloc-05df135c8febde11d
+          eipalloc-04d2b5810a3fe0c97
+[ OK  ] Load balancers (v2)
+[LEFT ] Load balancers (classic)
+          a82b5c91d0d0645d396771a74b7689cf
+[ OK  ] Unused disks
+[LEFT ] EC2 instances
+          i-0e31174183267e1d2
+          i-02ab03c3f78944819
+[ OK  ] Unused network interfaces
+[ OK  ] EKS log groups
+[LEFT ] Platform VPC (unfinished teardown)
+          vpc-02af53f6f3a69d6e8
+
+== Service resources ==
+[ OK  ] Buckets named linkly-svc-*
+[ OK  ] Queues named linkly-svc-*
+
+== Kept on purpose (not a failure) ==
+  present            State bucket
+  present            Route 53 zone
+  not found          Ledger table
+  present            Deploy key parameter (name only)
+  present            GitHub plan role
+  present            GitHub apply role
+  not found          ECR repositories
+
+RESULT: NOT CLEAN. 6 check(s) found leftovers. See [LEFT] above, and 'If something goes wrong' in docs/teardown.md.
+```
+During the first destroy (23:18)
+```
+scripts/verify-clean.sh 
+verify-clean  2026-12-19T23:31:37Z  region=eu-west-2  role=TeamCharlie-Engineer-Permission
+
+== Billable checks ==
+[ OK  ] EKS clusters
+[ OK  ] NAT gateways
+[LEFT ] Elastic IP addresses
+          eipalloc-0ad48bda1e38496e2
+          eipalloc-05df135c8febde11d
+          eipalloc-04d2b5810a3fe0c97
+[ OK  ] Load balancers (v2)
+[ OK  ] Load balancers (classic)
+[ OK  ] Unused disks
+[ OK  ] EC2 instances
+[ OK  ] Unused network interfaces
+[ OK  ] EKS log groups
+[ OK  ] Platform VPC (unfinished teardown)
+
+== Service resources ==
+[ OK  ] Buckets named linkly-svc-*
+[ OK  ] Queues named linkly-svc-*
+
+== Kept on purpose (not a failure) ==
+  present            State bucket
+  present            Route 53 zone
+  not found          Ledger table
+  present            Deploy key parameter (name only)
+  present            GitHub plan role
+  present            GitHub apply role
+  not found          ECR repositories
+
+RESULT: NOT CLEAN. 1 check(s) found leftovers. See [LEFT] above, and 'If something goes wrong' in docs/teardown.md.
+```
+After the final destroy:
+```
+scripts/verify-clean.sh 
+verify-clean  2026-12-19T23:38:14Z  region=eu-west-2  role=TeamCharlie-Engineer-Permission
+
+== Billable checks ==
+[ OK  ] EKS clusters
+[ OK  ] NAT gateways
+[ OK  ] Elastic IP addresses
+[ OK  ] Load balancers (v2)
+[ OK  ] Load balancers (classic)
+[ OK  ] Unused disks
+[ OK  ] EC2 instances
+[ OK  ] Unused network interfaces
+[ OK  ] EKS log groups
+[ OK  ] Platform VPC (unfinished teardown)
+
+== Service resources ==
+[ OK  ] Buckets named linkly-svc-*
+[ OK  ] Queues named linkly-svc-*
+
+== Kept on purpose (not a failure) ==
+  present            State bucket
+  present            Route 53 zone
+  not found          Ledger table
+  present            Deploy key parameter (name only)
+  present            GitHub plan role
+  present            GitHub apply role
+  not found          ECR repositories
+
+RESULT: CLEAN. Nothing billable is left in eu-west-2. (0 service resource list(s) shown above as notes.)
+```
+Spend check (next day): <fill in tomorrow>
+
+
+### 18-12-2026
+
+Stop time: 21:40
+
+Runs:
+
+- 21:05 destroy started. It ran until ~21:29, then failed: ec2:DisassociateAddress UnauthorizedOperation (destroy role missing the permission, fix in PR #57 and #58 ).
+- 21:38 destroy re-run: green, state empty
+
+Manual:
+
+- ~21:22 aws elb delete-load-balancer (Traefik classic load balancer, tagged traefik/traefik and Team=platform; created by Kubernetes, so the destroy could not remove it)
+- ~21:28 aws ec2 delete-security-group (the k8s-elb-... group made for that load balancer)
+- 23:25 aws route53 change-resource-record-sets (DELETE): removed the wildcard A record (*.linkly-platform.click) that still pointed at the deleted load balancer. It was created by hand on 18-12-2026 at ~20:36 and was not removed before the destroy.
+
+Before:
+```
+scripts/verify-clean.sh; echo "exit $?"      
+verify-clean  2026-12-18T21:03:00Z  region=eu-west-2  role=TeamCharlie-Engineer-Permission
+
+== Billable checks ==
+[LEFT ] EKS clusters
+          linkly-platform
+[LEFT ] NAT gateways
+          nat-1e6f8edfe16d70402
+[LEFT ] Elastic IP addresses
+          eipalloc-058f6f899d98ac5eb
+          eipalloc-00d559e34be52f0a6
+          eipalloc-02a748b97df97cabe
+[ OK  ] Load balancers (v2)
+[LEFT ] Load balancers (classic)
+          af7d0055dab4d472db15e274976d7daf
+[ OK  ] Unused disks
+[LEFT ] EC2 instances
+          i-09cabda8c35b19f5b
+          i-0a70bc932577ebf45
+[ OK  ] Unused network interfaces
+[ OK  ] EKS log groups
+[LEFT ] Platform VPC (unfinished teardown)
+          vpc-01f45bd653165acfe
+
+== Service resources ==
+[ OK  ] Buckets named linkly-svc-*
+[ OK  ] Queues named linkly-svc-*
+
+== Kept on purpose (not a failure) ==
+  present            State bucket
+  present            Route 53 zone
+  not found          Ledger table
+  present            Deploy key parameter (name only)
+  present            GitHub plan role
+  present            GitHub apply role
+  not found          ECR repositories
+
+RESULT: NOT CLEAN. 6 check(s) found leftovers. See [LEFT] above, and 'If something goes wrong' in docs/teardown.md.
+exit 1
+
+```
+
+During the first destroy (21:21)
+```
+scripts/verify-clean.sh; echo "exit $?"      
+verify-clean  2026-12-18T21:21:13Z  region=eu-west-2  role=TeamCharlie-Engineer-Permission
+
+== Billable checks ==
+[ OK  ] EKS clusters
+[ OK  ] NAT gateways
+[LEFT ] Elastic IP addresses
+          eipalloc-058f6f899d98ac5eb
+          eipalloc-00d559e34be52f0a6
+          eipalloc-02a748b97df97cabe
+[ OK  ] Load balancers (v2)
+[LEFT ] Load balancers (classic)
+          af7d0055dab4d472db15e274976d7daf
+[ OK  ] Unused disks
+[ OK  ] EC2 instances
+[ OK  ] Unused network interfaces
+[ OK  ] EKS log groups
+[LEFT ] Platform VPC (unfinished teardown)
+          vpc-01f45bd653165acfe
+
+== Service resources ==
+[ OK  ] Buckets named linkly-svc-*
+[ OK  ] Queues named linkly-svc-*
+
+== Kept on purpose (not a failure) ==
+  present            State bucket
+  present            Route 53 zone
+  not found          Ledger table
+  present            Deploy key parameter (name only)
+  present            GitHub plan role
+  present            GitHub apply role
+  not found          ECR repositories
+
+RESULT: NOT CLEAN. 3 check(s) found leftovers. See [LEFT] above, and 'If something goes wrong' in docs/teardown.md.
+exit 1
+
+```
+
+After the final destroy (expect exit 0):
+
+```
+scripts/verify-clean.sh; echo "exit $?"     
+verify-clean  2026-12-18T21:40:35Z  region=eu-west-2  role=TeamCharlie-Engineer-Permission
+
+== Billable checks ==
+[ OK  ] EKS clusters
+[ OK  ] NAT gateways
+[ OK  ] Elastic IP addresses
+[ OK  ] Load balancers (v2)
+[ OK  ] Load balancers (classic)
+[ OK  ] Unused disks
+[ OK  ] EC2 instances
+[ OK  ] Unused network interfaces
+[ OK  ] EKS log groups
+[ OK  ] Platform VPC (unfinished teardown)
+
+== Service resources ==
+[ OK  ] Buckets named linkly-svc-*
+[ OK  ] Queues named linkly-svc-*
+
+== Kept on purpose (not a failure) ==
+  present            State bucket
+  present            Route 53 zone
+  not found          Ledger table
+  present            Deploy key parameter (name only)
+  present            GitHub plan role
+  present            GitHub apply role
+  not found          ECR repositories
+
+RESULT: CLEAN. Nothing billable is left in eu-west-2. (0 service resource list(s) shown above as notes.)
+exit 0
+
+```
+Spend check (next day): $2.73
+
 ### 17-12-2026
 
 Stop time (for the cost report): 21:40
@@ -142,7 +403,7 @@ verify-clean  2026-12-17T21:42:27Z  region=eu-west-2  role=TeamCharlie-Engineer-
 RESULT: CLEAN. Nothing billable is left in eu-west-2. (0 service resource list(s) shown above as notes.)
 ```
 
-Spend check (next day): <fill in tomorrow>
+Spend check (next day): $1.34 
 
 
 ## Entry template (copy under the table for each teardown)
