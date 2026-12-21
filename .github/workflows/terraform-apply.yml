@@ -17,7 +17,7 @@
 #     secrets:
 #       TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
 
-# Only terraform/platform is accepted as the working directory.
+# Platform and service Terraform directories are supported.
 # plan-run-id and plan-artifact-name are optional verification inputs,
 # not overrides for automatic plan selection.
 # The caller must be triggered by a push to main.
@@ -37,7 +37,7 @@ on:
   workflow_call:
     inputs:
       working-directory:
-        description: "Terraform root directory. Only terraform/platform is permitted."
+        description: "Platform or service Terraform root directory."
         type: string
         default: "terraform/platform"
 
@@ -76,7 +76,7 @@ jobs:
       pull-requests: read
 
     concurrency:
-      group: terraform-platform-state
+      group: ${{ startsWith(inputs.working-directory, 'terraform/services/') && 'terraform-services-state' || 'terraform-platform-state' }}
       cancel-in-progress: false
 
     env:
@@ -86,12 +86,13 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: terraform/platform
+        working-directory: ${{ inputs.working-directory || 'terraform/platform' }}
 
     steps:
       - name: Verify authorised configuration
         working-directory: .
-        run: test "$WORKING_DIRECTORY" = "terraform/platform"
+        run: |
+          [[ "$WORKING_DIRECTORY" == "terraform/platform" || "$WORKING_DIRECTORY" =~ ^terraform/services/[a-z0-9][a-z0-9-]*/(dev|prod)$ ]]
 
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -141,8 +142,16 @@ jobs:
               (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))
             )' > /dev/null
 
+          WORKFLOW="terraform-validation.yml"
+          PREFIX="terraform-plan"
+
+          if [[ "$WORKING_DIRECTORY" == terraform/services/* ]]; then
+            WORKFLOW="terraform-services.yml"
+            PREFIX="terraform-services-plan"
+          fi
+
           RUN=$(gh api --paginate --method GET \
-            "$REPO/actions/workflows/terraform-validation.yml/runs" \
+            "$REPO/actions/workflows/$WORKFLOW/runs" \
             -f event=pull_request -f head_sha="$HEAD_SHA" -f per_page=100 |
             jq -sce '[.[].workflow_runs[] | select(
               .head_sha == env.HEAD_SHA and
@@ -158,7 +167,7 @@ jobs:
           RUN_ID=$(jq -r '.id' <<< "$RUN")
           ATTEMPT=$(jq -r '.run_attempt' <<< "$RUN")
           [[ "$RUN_ID" =~ ^[0-9]+$ && "$ATTEMPT" =~ ^[0-9]+$ ]]
-          ARTIFACT="terraform-plan-$RUN_ID-$ATTEMPT"
+          ARTIFACT="$PREFIX-$RUN_ID-$ATTEMPT"
 
           [[ -z "$REQUESTED_RUN" || "$REQUESTED_RUN" == "$RUN_ID" ]]
           [[ -z "$REQUESTED_ARTIFACT" || "$REQUESTED_ARTIFACT" == "$ARTIFACT" ]]
@@ -255,7 +264,11 @@ jobs:
       - name: Initialise and validate Terraform
         run: |
           aws sts get-caller-identity
-          terraform init -input=false -reconfigure -lockfile=readonly
+          if [[ "$WORKING_DIRECTORY" == terraform/services/* ]]; then
+            terraform init -input=false -reconfigure -lockfile=readonly -backend-config="key=${WORKING_DIRECTORY#terraform/}/terraform.tfstate"
+          else
+            terraform init -input=false -reconfigure -lockfile=readonly
+          fi
           terraform validate
 
       - name: Apply approved Terraform plan
