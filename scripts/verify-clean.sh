@@ -41,7 +41,7 @@ set -uo pipefail
 REGION="${REGION:-eu-west-2}"
 STATE_BUCKET="${STATE_BUCKET:-golden-path-state-673664038538}"
 ZONE_ID="${ZONE_ID:-Z06302521ATROHEMMNL9J}"
-LEDGER_TABLE="${LEDGER_TABLE:-golden-path-ledger}"          # CONFIRM: the table name in terraform/persistent
+LEDGER_TABLE="${LEDGER_TABLE:-linkly-front-door-ledger}"
 DEPLOY_KEY_PARAM="${DEPLOY_KEY_PARAM:-/golden-path/argocd/gitops-deploy-key}"
 VPC_TEAM_TAG="${VPC_TEAM_TAG:-platform}"
 
