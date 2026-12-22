@@ -7,7 +7,9 @@
 #   step_<name>    one attribute per finished step, with the time it finished
 #
 # The helper scripts/ledger.sh uses conditional writes, so two runs for the
-# same service cannot both win, and a step that is done is never done twice.
+# same service cannot both hold the lease, and a step is recorded as done once.
+# It does not make a step run exactly once: each step must look for what already
+# exists before it creates anything.
 
 resource "aws_dynamodb_table" "ledger" {
   name         = var.ledger_table_name
