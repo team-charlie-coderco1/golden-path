@@ -7,6 +7,8 @@
 #   ledger_release     orders  "$GITHUB_RUN_ID"                 # 0 released, 1 not the owner
 #
 # Exit codes: 2 always means a real error (bad name, no permission, AWS down). Stop on 2.
+# Codes 1 and 3 are normal answers, not crashes. If your script uses set -e, call the
+# functions like this so they do not stop it:   ledger_step_done ... || rc=$?
 #
 # Every write is conditional, so two runs cannot both win the lease, and a step is
 # recorded once.
@@ -108,7 +110,8 @@ ledger_step_done() {
   fi
 
   # The write was refused. Say which reason it was.
-  _ledger_holds_lease "$service" "$owner"; held=$?
+  # (if/else so a "no" answer does not stop a caller that runs with set -e)
+  if _ledger_holds_lease "$service" "$owner"; then held=0; else held=$?; fi
   case "$held" in
     0) echo "ledger: $service step $step was already done, skipping"; return 1 ;;
     1) echo "ledger: $owner no longer holds the lease for $service, stop" >&2; return 3 ;;

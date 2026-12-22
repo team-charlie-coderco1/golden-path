@@ -20,7 +20,10 @@ expect() {
   echo "   ok: $what"
 }
 
-take_short() { LEDGER_LEASE_SECONDS=1 ledger_take_lease "$@"; }   # a lease of 1 second
+# A short lease for the expiry test. Long enough that AWS latency cannot make the
+# "still valid" check flaky, short enough that the test does not take long.
+TEST_LEASE_SECONDS="${TEST_LEASE_SECONDS:-10}"
+take_short() { LEDGER_LEASE_SECONDS="$TEST_LEASE_SECONDS" ledger_take_lease "$@"; }
 
 who=$(aws sts get-caller-identity --query Arn --output text 2>&1) \
   || { echo "Cannot read your AWS identity: $who"; exit 2; }
@@ -72,9 +75,10 @@ expect 3 "$loser does not hold the lease, so it is refused" ledger_step_done "$S
 
 echo "4. an expired lease can be taken, and the old owner can no longer record steps"
 expect 0 "$winner releases its lease" ledger_release "$SVC" "$winner"
-expect 0 "run-c takes a 1 second lease" take_short "$SVC" run-c
+expect 0 "run-c takes a ${TEST_LEASE_SECONDS} second lease" take_short "$SVC" run-c
 expect 1 "run-d is refused while run-c's lease is still valid" ledger_take_lease "$SVC" run-d
-sleep 3
+echo "   waiting $((TEST_LEASE_SECONDS + 2)) seconds for the lease to expire"
+sleep $((TEST_LEASE_SECONDS + 2))
 expect 0 "run-d takes over after the lease expired" ledger_take_lease "$SVC" run-d
 expect 3 "run-c (stale) cannot record a step" ledger_step_done "$SVC" late-step run-c
 expect 0 "run-d can record a step" ledger_step_done "$SVC" late-step run-d
