@@ -2,12 +2,26 @@
 # Front-door ledger helper. Source it, then call the functions:
 #
 #   source scripts/ledger.sh
-#   ledger_take_lease  orders  "$GITHUB_RUN_ID"      # 0 = you hold it, 1 = someone else does
-#   ledger_step_done   orders  create-repo           # 0 = first time, 1 = already done
-#   ledger_release     orders  "$GITHUB_RUN_ID"
+#   ledger_take_lease  orders  "$GITHUB_RUN_ID"                 # 0 you hold it, 1 someone else does
+#   ledger_step_done   orders  create-repo  "$GITHUB_RUN_ID"    # 0 recorded, 1 already done, 3 lease lost
+#   ledger_release     orders  "$GITHUB_RUN_ID"                 # 0 released, 1 not the owner
 #
-# Every write is conditional, so a second run cannot create anything twice.
-# Needs: aws cli, and permission on the ledger table only.
+# Exit codes: 2 always means a real error (bad name, no permission, AWS down). Stop on 2.
+#
+# Every write is conditional, so two runs cannot both win the lease, and a step is
+# recorded once.
+#
+# WHAT THIS DOES NOT GUARANTEE (read this before writing a provisioning step):
+#   The ledger records that a step is DONE. It cannot make the step itself happen
+#   exactly once. If a run creates something and then dies before calling
+#   ledger_step_done, the next run will do the step again. So every step that creates
+#   something outside the ledger (a branch, a repo, a PR) must first look for it and
+#   reuse it if it exists, and only then call ledger_step_done.
+#
+# Clocks: expiry uses the clock of the machine that takes the lease. Leases are
+# minutes long, so a few seconds of drift between runners does not matter.
+#
+# Needs: aws cli, and dynamodb:UpdateItem on the ledger table only.
 
 LEDGER_TABLE="${LEDGER_TABLE:-linkly-front-door-ledger}"
 LEDGER_REGION="${LEDGER_REGION:-eu-west-2}"
@@ -44,33 +58,65 @@ ledger_take_lease() {
   return 2
 }
 
-# Mark a step as done. Succeeds only the first time.
-ledger_step_done() {
-  local service="$1" step="$2" now out
-  _ledger_check_name "$service" || return 2
-  _ledger_check_name "$step" || return 2
+# Does this owner still hold a lease that has not expired?  0 yes, 1 no, 2 error.
+# Used only to explain why a step write was refused. It writes one harmless
+# attribute (lease_checked_at), so the front-door role needs nothing but UpdateItem.
+_ledger_holds_lease() {
+  local service="$1" owner="$2" now out
   now=$(date +%s)
-
   if out=$(aws dynamodb update-item \
       --region "$LEDGER_REGION" --table-name "$LEDGER_TABLE" \
       --key "{\"service\":{\"S\":\"$service\"}}" \
-      --update-expression "SET #s = :t" \
-      --condition-expression "attribute_not_exists(#s)" \
-      --expression-attribute-names "{\"#s\":\"step_${step//-/_}\"}" \
-      --expression-attribute-values "{\":t\":{\"N\":\"$now\"}}" 2>&1); then
-    echo "ledger: $service step $step recorded"
+      --update-expression "SET lease_checked_at = :n" \
+      --condition-expression "lease_owner = :o AND lease_expires >= :n" \
+      --expression-attribute-values "{\":o\":{\"S\":\"$owner\"},\":n\":{\"N\":\"$now\"}}" 2>&1); then
     return 0
   fi
-
-  if grep -q ConditionalCheckFailedException <<<"$out"; then
-    echo "ledger: $service step $step was already done, skipping"
-    return 1
-  fi
+  grep -q ConditionalCheckFailedException <<<"$out" && return 1
   echo "ledger: error: $out" >&2
   return 2
 }
 
-# Release the lease. Only the owner can.
+# Mark a step as done. Needs the lease owner, and the lease must still be valid.
+#   0 = recorded now (first time)
+#   1 = already done earlier, skip it
+#   3 = you no longer hold the lease (it expired or another run took it): STOP,
+#       do not carry on with later steps
+#   2 = real error
+ledger_step_done() {
+  local service="$1" step="$2" owner="${3:-}" now out held
+  _ledger_check_name "$service" || return 2
+  _ledger_check_name "$step" || return 2
+  [ -n "$owner" ] || { echo "ledger: step_done needs the lease owner" >&2; return 2; }
+  now=$(date +%s)
+
+  # One atomic write: you hold a live lease AND the step is not recorded yet.
+  if out=$(aws dynamodb update-item \
+      --region "$LEDGER_REGION" --table-name "$LEDGER_TABLE" \
+      --key "{\"service\":{\"S\":\"$service\"}}" \
+      --update-expression "SET #s = :n" \
+      --condition-expression "lease_owner = :o AND lease_expires >= :n AND attribute_not_exists(#s)" \
+      --expression-attribute-names "{\"#s\":\"step_${step//-/_}\"}" \
+      --expression-attribute-values "{\":o\":{\"S\":\"$owner\"},\":n\":{\"N\":\"$now\"}}" 2>&1); then
+    echo "ledger: $service step $step recorded"
+    return 0
+  fi
+
+  if ! grep -q ConditionalCheckFailedException <<<"$out"; then
+    echo "ledger: error: $out" >&2
+    return 2
+  fi
+
+  # The write was refused. Say which reason it was.
+  _ledger_holds_lease "$service" "$owner"; held=$?
+  case "$held" in
+    0) echo "ledger: $service step $step was already done, skipping"; return 1 ;;
+    1) echo "ledger: $owner no longer holds the lease for $service, stop" >&2; return 3 ;;
+    *) return 2 ;;
+  esac
+}
+
+# Release the lease. Only the owner can.  0 released, 1 not the owner, 2 error.
 ledger_release() {
   local service="$1" owner="$2" out
   _ledger_check_name "$service" || return 2
@@ -84,6 +130,10 @@ ledger_release() {
     echo "ledger: lease released for $service"
     return 0
   fi
-  echo "ledger: could not release (not the owner, or already expired)" >&2
-  return 1
+  if grep -q ConditionalCheckFailedException <<<"$out"; then
+    echo "ledger: could not release (not the owner, or already released)" >&2
+    return 1
+  fi
+  echo "ledger: error: $out" >&2
+  return 2
 }
