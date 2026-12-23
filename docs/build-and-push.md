@@ -17,8 +17,12 @@ Tracking ticket: TEAMCHARLI-41.
 | aws-role-arn | Yes | Authorised ECR publishing role |
 | aws-account-id | Yes | Expected AWS account ID |
 
-All three inputs are required because publishing targets
-are specific to each service and AWS account.
+All three inputs must be supplied by the caller.
+Valid publishing values are required for generated service
+repositories when publishing to ECR.
+
+Template repositories may supply empty publishing values
+because publishing-specific validation is skipped.
 
 ## Outputs
 
@@ -35,7 +39,8 @@ Downstream deployment automation should consume
 image-reference to deploy the exact published image.
 
 Publishing outputs are unavailable when the publish job
-is skipped, including pull request builds.
+is skipped, including pull request builds and template
+repository builds.
 
 ## Build defaults
 
@@ -50,12 +55,14 @@ is skipped, including pull request builds.
 
 ## Workflow triggers
 
-| Event | Build | Publish to ECR |
-|---|---|---|
-| Pull request | Yes | No |
-| Push to main | Yes | Yes, after successful build |
-| Push to another branch | No | No |
-| Manual workflow dispatch | No | No |
+| Repository | Event | Build | Publish to ECR |
+|---|---|---|---|
+| Template | Pull request | Yes | No |
+| Template | Push to main | Yes | No |
+| Generated service | Pull request | Yes | No |
+| Generated service | Push to main | Yes | Yes, after successful build |
+| Any | Push to another branch | No | No |
+| Any | Manual workflow dispatch | No | No |
 
 The calling service repository must configure the relevant
 pull request and push triggers.
@@ -63,7 +70,18 @@ pull request and push triggers.
 Pull request builds validate the container without assuming
 an AWS role or publishing an image.
 
-AWS publishing input validation runs only on pushes to main.
+AWS publishing input validation, image saving, artifact
+upload and the publish job run only on eligible pushes
+to main from non-template repositories.
+
+All four conditions check github.event.repository.is_template.
+An explicit repository identity check also excludes
+team-charlie-coderco1/golden-path-go-template if the event
+payload does not contain template metadata.
+
+The explicit identity check protects the named Go template;
+it is not a universal template discovery mechanism.
+
 The reusable workflow still requires all declared inputs.
 
 A failed build prevents the dependent publish job from running.
@@ -200,6 +218,9 @@ and a dedicated authorised publishing role.
 The role must trust the calling repository's GitHub OIDC
 identity for the authorised publishing branch.
 
+Publishing roles must trust only their authorised generated
+service repository identities, not template repositories.
+
 The role must restrict image publishing to the service's
 own ECR repository.
 
@@ -238,6 +259,15 @@ The workflow grants permissions at job level:
 
 The build job does not receive AWS credentials.
 
+Template publishing guards control workflow behaviour and
+prevent unintended publishing operations. They are not an
+AWS authorisation boundary.
+
+The actual authorisation boundary is the AWS OIDC role
+trust policy and service-specific IAM permissions.
+A caller that bypasses the workflow guards must still
+be denied AWS access unless its identity is authorised.
+
 The publish job uses GitHub OIDC to obtain temporary AWS
 credentials and validates the expected AWS account.
 
@@ -255,10 +285,12 @@ The workflow separates building from publishing.
 The build job checks out the calling service repository
 and builds the container using Docker BuildKit.
 
-For pushes to main, the completed image is saved and
-uploaded as a temporary GitHub Actions artifact.
+For publishing-eligible pushes to main, the completed
+image is saved and uploaded as a temporary GitHub
+Actions artifact.
 
-Pull request builds do not upload the image artifact.
+Pull request builds and template repository builds do
+not save or upload the image artifact.
 
 The publish job depends on the successful build job.
 
@@ -422,12 +454,19 @@ Completed:
 - Non-root container execution verification.
 - Architecture compatibility with the configured EKS instance types.
 - Eight automated publishing behaviour tests.
+- Static review of all four template publishing guards
+  introduced for TEAMCHARLI-52.
+- Existing publishing regression tests passed after the
+  template guard changes (8/8).
 
 The local container checks were performed separately
 from the reusable GitHub Actions workflow.
 
 Outstanding:
 
+- Live template repository main build with publishing skipped.
+- Live generated service main build with successful publishing.
+- Live verification of template event metadata behaviour.
 - Live service repository invocation.
 - Live GitHub Actions artifact upload and download.
 - Live AWS OIDC role assumption.
