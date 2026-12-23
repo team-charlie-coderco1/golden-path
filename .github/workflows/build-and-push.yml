@@ -18,6 +18,17 @@ on:
         required: true
         type: string
 
+      dev-service:
+        description: "GitOps service name for automatic dev digest updates"
+        required: false
+        type: string
+        default: ""
+
+    secrets:
+      GITOPS_DISPATCH_TOKEN:
+        description: "Credential authorised to trigger the GitOps development workflow"
+        required: false
+
     outputs:
       image-uri:
         description: "Tagged image URI"
@@ -255,3 +266,72 @@ jobs:
         run: |
           docker logout \
             "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+  update-dev:
+    name: Update Development Image Digest
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    if: >-
+      needs.publish.result == 'success' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      !github.event.repository.is_template &&
+      github.repository != 'team-charlie-coderco1/golden-path-go-template' &&
+      inputs.dev-service != ''
+
+    permissions: {}
+
+    env:
+      SERVICE: ${{ inputs.dev-service }}
+      DIGEST: ${{ needs.publish.outputs.image-digest }}
+      IMAGE_REFERENCE: ${{ needs.publish.outputs.image-reference }}
+      ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+      AWS_ACCOUNT_ID: ${{ inputs.aws-account-id }}
+
+    steps:
+      - name: Validate published image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$SERVICE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || {
+            echo "::error::Invalid service name"
+            exit 1
+          }
+
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || {
+            echo "::error::Invalid published digest"
+            exit 1
+          }
+
+          REPOSITORY="${AWS_ACCOUNT_ID}.dkr.ecr.eu-west-2.amazonaws.com/${ECR_REPOSITORY}"
+
+          [[ "$IMAGE_REFERENCE" == "${REPOSITORY}@${DIGEST}" ]] || {
+            echo "::error::Published image reference mismatch"
+            exit 1
+          }
+
+          echo "REPOSITORY=$REPOSITORY" >> "$GITHUB_ENV"
+
+      - name: Trigger GitOps development update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITOPS_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          [[ -n "$GH_TOKEN" ]] || {
+            echo "::error::GitOps dispatch credential is missing"
+            exit 1
+          }
+
+          gh workflow run update-dev-digest.yml \
+            --repo team-charlie-coderco1/golden-path-gitops \
+            --ref main \
+            -f service="$SERVICE" \
+            -f repository="$REPOSITORY" \
+            -f digest="$DIGEST"
+
+          echo "GitOps development update requested successfully"
