@@ -60,7 +60,11 @@ jobs:
 
     steps:
       - name: Validate inputs
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: >-
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          !github.event.repository.is_template &&
+          github.repository != 'team-charlie-coderco1/golden-path-go-template'
         shell: bash
         run: |
           set -euo pipefail
@@ -98,14 +102,22 @@ jobs:
       # and SBOM generation here, before publishing.
 
       - name: Save container image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: >-
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          !github.event.repository.is_template &&
+          github.repository != 'team-charlie-coderco1/golden-path-go-template'
         shell: bash
         run: |
           set -euo pipefail
           docker save "service-build:${IMAGE_TAG}" -o image.tar
 
       - name: Upload container image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: >-
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          !github.event.repository.is_template &&
+          github.repository != 'team-charlie-coderco1/golden-path-go-template'
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -120,7 +132,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      !github.event.repository.is_template &&
+      github.repository != 'team-charlie-coderco1/golden-path-go-template'
 
     concurrency:
       group: ecr-publish-${{ inputs.aws-account-id }}-${{ inputs.ecr-repository }}-${{ github.sha }}
