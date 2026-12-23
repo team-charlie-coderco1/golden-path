@@ -24,11 +24,6 @@ on:
         type: string
         default: ""
 
-    secrets:
-      GITOPS_DISPATCH_TOKEN:
-        description: "Credential authorised to trigger the GitOps development workflow"
-        required: false
-
     outputs:
       image-uri:
         description: "Tagged image URI"
@@ -272,66 +267,97 @@ jobs:
     needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment: gitops-dev
 
-    if: >-
-      needs.publish.result == 'success' &&
-      github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' &&
-      !github.event.repository.is_template &&
-      github.repository != 'team-charlie-coderco1/golden-path-go-template' &&
-      inputs.dev-service != ''
+    if: inputs.dev-service != '' && needs.publish.result == 'success'
 
     permissions: {}
+
+    concurrency:
+      group: update-dev-${{ inputs.dev-service }}
+      cancel-in-progress: false
 
     env:
       SERVICE: ${{ inputs.dev-service }}
       DIGEST: ${{ needs.publish.outputs.image-digest }}
       IMAGE_REFERENCE: ${{ needs.publish.outputs.image-reference }}
-      ECR_REPOSITORY: ${{ inputs.ecr-repository }}
-      AWS_ACCOUNT_ID: ${{ inputs.aws-account-id }}
 
     steps:
-      - name: Validate published image
+      - name: Generate GitOps Writer App token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.GITOPS_WRITER_APP_ID }}
+          private-key: ${{ secrets.GITOPS_WRITER_APP_PRIVATE_KEY }}
+          owner: team-charlie-coderco1
+          repositories: golden-path-gitops
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout GitOps repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: team-charlie-coderco1/golden-path-gitops
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Update development image digest
+        id: update
         shell: bash
         run: |
           set -euo pipefail
 
-          [[ "$SERVICE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || {
-            echo "::error::Invalid service name"
-            exit 1
-          }
+          [[ "$SERVICE" =~ ^[a-z0-9][a-z0-9-]*$ ]]
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
 
-          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || {
-            echo "::error::Invalid published digest"
-            exit 1
-          }
+          DEV="services/$SERVICE/dev/values.yaml"
 
-          REPOSITORY="${AWS_ACCOUNT_ID}.dkr.ecr.eu-west-2.amazonaws.com/${ECR_REPOSITORY}"
+          test -f "$DEV"
+          test "$(realpath "$DEV")" = "$GITHUB_WORKSPACE/$DEV"
 
-          [[ "$IMAGE_REFERENCE" == "${REPOSITORY}@${DIGEST}" ]] || {
-            echo "::error::Published image reference mismatch"
-            exit 1
-          }
+          REPO=$(yq -r '.image.repository' "$DEV")
+          CURRENT=$(yq -r '.image.digest' "$DEV")
 
-          echo "REPOSITORY=$REPOSITORY" >> "$GITHUB_ENV"
+          [[ "$(yq -r '.environment' "$DEV")" == "dev" ]]
+          [[ "$IMAGE_REFERENCE" == "$REPO@$DIGEST" ]]
+          [[ "$CURRENT" =~ ^sha256:[a-f0-9]{64}$ ]]
 
-      - name: Trigger GitOps development update
-        shell: bash
+          if [[ "$CURRENT" == "$DIGEST" ]]; then
+            echo "Development already uses the published digest"
+            exit 0
+          fi
+
+          sed -i "s|^  digest: $CURRENT$|  digest: $DIGEST|" "$DEV"
+
+          test "$(git diff --name-only)" = "$DEV"
+          test "$(git diff --numstat)" = "$(printf '1\t1\t%s' "$DEV")"
+          test "$(yq -r '.image.digest' "$DEV")" = "$DIGEST"
+
+          git diff --check
+
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Create development digest pull request
+        if: steps.update.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITOPS_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        shell: bash
         run: |
           set -euo pipefail
 
-          [[ -n "$GH_TOKEN" ]] || {
-            echo "::error::GitOps dispatch credential is missing"
-            exit 1
-          }
+          BRANCH="update-dev/$SERVICE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
-          gh workflow run update-dev-digest.yml \
+          git config user.name "team-charlie-gitops-writer[bot]"
+          git config user.email "team-charlie-gitops-writer[bot]@users.noreply.github.com"
+
+          git switch -c "$BRANCH"
+          git add "services/$SERVICE/dev/values.yaml"
+          git commit -m "chore(dev): update $SERVICE image digest"
+          git push origin "$BRANCH"
+
+          gh pr create \
             --repo team-charlie-coderco1/golden-path-gitops \
-            --ref main \
-            -f service="$SERVICE" \
-            -f repository="$REPOSITORY" \
-            -f digest="$DIGEST"
-
-          echo "GitOps development update requested successfully"
+            --base main \
+            --head "$BRANCH" \
+            --title "Update $SERVICE development image digest" \
+            --body "Update $SERVICE to $DIGEST from $GITHUB_REPOSITORY at $GITHUB_SHA."
