@@ -1,0 +1,109 @@
+name: Promote Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: Service name to promote from dev to prod
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-${{ inputs.service }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FRONT_DOOR_APP_ID }}
+          private-key: ${{ secrets.FRONT_DOOR_APP_PRIVATE_KEY }}
+          owner: team-charlie-coderco1
+          repositories: golden-path-gitops
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout GitOps repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: team-charlie-coderco1/golden-path-gitops
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Promote dev digest to prod
+        id: promotion
+        env:
+          SERVICE: ${{ inputs.service }}
+        run: |
+          set -euo pipefail
+
+          [[ "$SERVICE" =~ ^[a-z0-9][a-z0-9-]*$ ]]
+
+          DEV="services/$SERVICE/dev/values.yaml"
+          PROD="services/$SERVICE/prod/values.yaml"
+
+          test -f "$DEV"
+          test -f "$PROD"
+
+          REPO=$(yq -r '.image.repository' "$DEV")
+          [[ -n "$REPO" && "$REPO" != "null" ]]
+          [[ "$REPO" == "$(yq -r '.image.repository' "$PROD")" ]]
+
+          DIGEST=$(yq -r '.image.digest' "$DEV")
+          CURRENT=$(yq -r '.image.digest' "$PROD")
+
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$CURRENT" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          if [[ "$DIGEST" == "$CURRENT" ]]; then
+            echo "Prod already uses the dev digest"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          sed -i "s|^  digest: $CURRENT$|  digest: $DIGEST|" "$PROD"
+
+          test "$(git diff --name-only)" = "$PROD"
+          test "$(git diff --numstat)" = "$(printf '1\t1\t%s' "$PROD")"
+          test "$(yq -r '.image.digest' "$PROD")" = "$DIGEST"
+
+          git diff --check
+
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Create promotion pull request
+        if: steps.promotion.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SERVICE: ${{ inputs.service }}
+          DIGEST: ${{ steps.promotion.outputs.digest }}
+        run: |
+          set -euo pipefail
+
+          BRANCH="promote/$SERVICE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+          git config user.name "team-charlie-front-door[bot]"
+          git config user.email "team-charlie-front-door[bot]@users.noreply.github.com"
+
+          git switch -c "$BRANCH"
+          git add "services/$SERVICE/prod/values.yaml"
+          git commit -m "promote: $SERVICE image to prod"
+          git push origin "$BRANCH"
+
+          gh pr create \
+            --repo team-charlie-coderco1/golden-path-gitops \
+            --base main \
+            --head "$BRANCH" \
+            --title "Promote $SERVICE to prod" \
+            --body "Promote the dev image digest $DIGEST to prod. No image rebuild or push. Requested by $GITHUB_ACTOR. Independent review required."
