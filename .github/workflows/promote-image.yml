@@ -8,6 +8,11 @@ on:
         required: true
         type: string
 
+      expected-digest:
+        description: SHA256 digest of the image tested in dev
+        required: true
+        type: string
+
 permissions:
   contents: read
 
@@ -44,6 +49,7 @@ jobs:
         id: promotion
         env:
           SERVICE: ${{ inputs.service }}
+          EXPECTED_DIGEST: ${{ inputs.expected-digest }}
         run: |
           set -euo pipefail
 
@@ -64,6 +70,16 @@ jobs:
 
           [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
           [[ "$CURRENT" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          [[ "$EXPECTED_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || {
+            echo "::error::Invalid expected image digest"
+            exit 1
+          }
+
+          [[ "$DIGEST" == "$EXPECTED_DIGEST" ]] || {
+            echo "::error::Dev digest has changed since testing. Retest before promoting."
+            exit 1
+          }
 
           if [[ "$DIGEST" == "$CURRENT" ]]; then
             echo "Prod already uses the dev digest"

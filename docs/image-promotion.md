@@ -80,6 +80,16 @@ merge of the approved GitOps pull request.
 
 ## 2. Prerequisites
 
+### Initial service deployment
+
+The promotion workflow assumes that the service has already been onboarded and both environment-specific values files contain valid image digests.
+
+Initial digest population is an onboarding dependency and must be completed before Argo CD reconciles the service configuration.
+
+Subsequent successful builds update the development digest, while production promotions copy the tested development digest through an approved pull request.
+
+The shared Helm chart deliberately rejects missing or invalid digests to prevent incomplete deployment configurations.
+
 Before requesting promotion, confirm the following:
 
 - The service has been onboarded to Golden Path.
@@ -240,7 +250,8 @@ Do not promote an unhealthy or untested deployment.
 4. Select **Run workflow**.
 5. Select the `main` branch.
 6. Enter the service name.
-7. Select **Run workflow**.
+7. Enter the exact SHA256 digest recorded when testing in dev.
+8. Select **Run workflow**.
 
 Example inputs:
 
@@ -248,6 +259,7 @@ Example inputs:
 |---|---|
 | Branch | main |
 | Service name | whoami |
+| Expected digest | SHA256 digest of the image tested in dev |
 
 The service name must match the directory name in the
 GitOps repository.
@@ -258,10 +270,14 @@ Alternatively, trigger the workflow using an authenticated
 GitHub CLI session:
 
 ```bash
+printf 'Enter the digest recorded during development testing: '
+read -r EXPECTED_DIGEST
+
 gh workflow run promote-image.yml \
   --repo team-charlie-coderco1/golden-path \
   --ref main \
-  -f service=whoami
+  -f service=whoami \
+  -f expected-digest="$EXPECTED_DIGEST"
 ```
 
 View recent promotion runs:
@@ -279,7 +295,7 @@ The workflow performs the following checks:
 
 1. Authenticates using a short-lived GitHub App token.
 2. Checks out the GitOps main branch.
-3. Validates the service name.
+3. Validates the service name and checks that the current dev digest matches the expected tested digest.
 4. Checks both environment values files exist.
 5. Confirms both environments use the same image repository.
 6. Validates both SHA256 digests.
@@ -512,6 +528,8 @@ restore the configuration recorded in Git.
 | Promotion workflow missing | Confirm the workflow exists on main |
 | Promotion job skipped | Select the main branch |
 | Invalid service name | Check the GitOps service directory |
+| Invalid expected image digest | Supply a SHA256 digest containing 64 lowercase hexadecimal characters after the `sha256:` prefix |
+| Dev digest has changed since testing | Retest the current development image before requesting promotion |
 | Missing values file | Confirm both environments are configured |
 | Invalid digest | Check the published image digest |
 | Repository mismatch | Correct the environment configuration through a reviewed PR |
