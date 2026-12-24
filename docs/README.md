@@ -4,6 +4,13 @@ The platform repo for Linkly's internal developer platform. It holds the Terrafo
 
 > **Status: draft.** Sections marked **[NOT BUILT YET]** describe things that are planned but do not exist. Do not follow those sections yet. Remove this banner once a second engineer has followed the whole README and confirmed it matches the implementation (ticket CI-07).
 
+## Developer guides
+
+| Guide | Purpose |
+|---|---|
+| [Build and push](build-and-push.md) | Build container images and publish them to Amazon ECR. |
+| [Image promotion](image-promotion.md) | Promote a tested image from dev to prod, verify deployment and perform a rollback. |
+
 ## Contents
 
 1. [Architecture and decisions](#1-architecture-and-decisions)
