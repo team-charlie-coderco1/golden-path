@@ -5,11 +5,13 @@ on:
     branches: [develop, main]
     paths:
       - "terraform/services/**"
+      - "!terraform/services/_example/**"
 
   push:
     branches: [main]
     paths:
       - "terraform/services/**"
+      - "!terraform/services/_example/**"
 
 permissions: {}
 
