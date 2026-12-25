@@ -1,0 +1,53 @@
+name: New service
+description: Ask the front door for a new web service. It opens a pull request on the gitops repo.
+title: "New service: "
+labels: ["new-service"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The front door creates a pull request that adds your service. Someone else reviews and merges it.
+        Only members of the organisation can use this form.
+  - type: input
+    id: name
+    attributes:
+      label: Service name
+      description: 3 to 30 characters. Lowercase letters, numbers and hyphens. Must start with a letter.
+      placeholder: orders
+    validations:
+      required: true
+  - type: input
+    id: squad
+    attributes:
+      label: Squad
+      description: The team that owns the service. Letters, numbers, dot, dash and underscore.
+      placeholder: payments
+    validations:
+      required: true
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      options:
+        - Go
+    validations:
+      required: true
+  - type: dropdown
+    id: workload
+    attributes:
+      label: Workload type
+      description: Only web services are supported for now.
+      options:
+        - Web service
+    validations:
+      required: true
+  - type: dropdown
+    id: aws
+    attributes:
+      label: AWS needs
+      description: Recorded on the issue. AWS resources are not created yet (FD-05).
+      options:
+        - None
+        - S3 bucket
+    validations:
+      required: true

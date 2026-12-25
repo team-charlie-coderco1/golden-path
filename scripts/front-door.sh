@@ -17,6 +17,8 @@
 #
 # Inputs (environment): SERVICE_NAME, TEAM, OWNER, GH_TOKEN
 # Optional: RUN_ID (default: GITHUB_RUN_ID), FAIL_AFTER=branch|folder (test hook for FD-07)
+#   ISSUE_NUMBER + ISSUE_TOKEN: post each step as a comment on the request issue
+#   (the issue is in this repo, GITHUB_REPOSITORY; the token only needs issues: write)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 source scripts/ledger.sh
@@ -31,6 +33,7 @@ TEAM="${TEAM:-}"
 OWNER="${OWNER:-}"
 RUN_ID="${RUN_ID:-${GITHUB_RUN_ID:-manual-$$}}"
 FAIL_AFTER="${FAIL_AFTER:-}"
+ISSUE_NUMBER="${ISSUE_NUMBER:-}"
 BRANCH="front-door/$SERVICE"
 
 # The first image is a placeholder that is already proven on the cluster (traefik/whoami),
@@ -47,7 +50,19 @@ HAVE_LEASE=0
 FINAL="failed"
 
 say()  { echo "front-door: $*"; }
-die()  { echo "front-door: ERROR: $*" >&2; exit 1; }
+# Show untrusted text safely: keep letters, numbers . _ - only, at most 40 characters.
+show() { local v="${1//[^A-Za-z0-9._-]/}"; echo "${v:0:40}"; }
+
+# Comment on the request issue, if there is one. Never stops the run if it fails.
+notify() {
+  [ -n "$ISSUE_NUMBER" ] && [ -n "${ISSUE_TOKEN:-}" ] || return 0
+  curl -sS -o /dev/null -X POST \
+    -H "Authorization: Bearer $ISSUE_TOKEN" -H "Accept: application/vnd.github+json" \
+    "$API/repos/${GITHUB_REPOSITORY:?}/issues/$ISSUE_NUMBER/comments" \
+    -d "$(jq -nc --arg b "$1" '{body:$b}')" || true
+}
+
+die()  { echo "front-door: ERROR: $*" >&2; notify "Stopped: $*"; exit 1; }
 
 finish() {
   local rc=$?
@@ -60,6 +75,9 @@ finish() {
     for line in "${SUMMARY[@]:-}"; do [ -n "$line" ] && echo "$line"; done
     [ -n "${PR_URL:-}" ] && { echo; echo "Pull request: $PR_URL"; }
   } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+  if [ "$FINAL" = "done" ]; then notify "Done. Pull request: ${PR_URL:-unknown}"
+  elif [ "$FINAL" = "failed" ]; then notify "The run stopped. Fix the cause and run it again: steps that are already done are skipped."
+  else notify "Finished: $FINAL"; fi
   rm -rf "$TMP"
   exit "$rc"
 }
@@ -80,18 +98,19 @@ api_fail() { die "GitHub answered $CODE for $1: $(jq -r '.message // empty' <<<"
 # ---- 1. Check the request before anything is touched.
 [ -n "$SERVICE" ] || die "SERVICE_NAME is required"
 [[ "$SERVICE" =~ ^[a-z][a-z0-9-]{1,28}[a-z0-9]$ ]] \
-  || die "bad service name '$SERVICE': 3 to 30 characters, lowercase letters, numbers and hyphens, starting with a letter"
-[[ "$SERVICE" != *--* ]] || die "bad service name '$SERVICE': no double hyphens"
-for r in $RESERVED; do [ "$SERVICE" = "$r" ] && die "'$SERVICE' is a reserved name"; done
+  || die "bad service name '$(show "$SERVICE")': 3 to 30 characters, lowercase letters, numbers and hyphens, starting with a letter"
+[[ "$SERVICE" != *--* ]] || die "bad service name '$(show "$SERVICE")': no double hyphens"
+for r in $RESERVED; do [ "$SERVICE" = "$r" ] && die "'$(show "$SERVICE")' is a reserved name"; done
 [[ "$TEAM"  =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "TEAM is required (letters, numbers, - _ .)"
 [[ "$OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "OWNER is required (letters, numbers, - _ .)"
 
 # ---- 2. Take the lease.
 ledger_take_lease "$SERVICE" "$RUN_ID"; rc=$?
 case $rc in
-  0) HAVE_LEASE=1 ;;
+  0) HAVE_LEASE=1; notify "Started run $RUN_ID for \`$SERVICE\` (team $TEAM)." ;;
   1) say "another run is already handling $SERVICE, nothing to do"
      FINAL="skipped: another run holds the lease"; trap - EXIT
+     notify "Skipped: another run is already handling \`$SERVICE\`."
      { echo "### Front door: \`$SERVICE\` (skipped)"; echo; echo "Another run holds the lease for this service."; } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
      rm -rf "$TMP"; exit 0 ;;
   *) die "could not take the lease" ;;
@@ -109,8 +128,8 @@ case $CODE in
 esac
 
 # ---- Steps. Each looks first, creates only what is missing, then the ledger records it.
-record() {  # record <step> <result> <seconds>
-  local step="$1" result="$2" secs="$3" led
+record() {  # record <step> <what happened> <seconds> <reused: 1 if it already existed>
+  local step="$1" result="$2" secs="$3" reused="${4:-0}" led
   ledger_step_done "$SERVICE" "$step" "$RUN_ID" >/dev/null 2>&1; local rc=$?
   case $rc in
     0) led="recorded" ;;
@@ -118,17 +137,22 @@ record() {  # record <step> <result> <seconds>
     3) die "lost the lease for $SERVICE, stopping before step $step" ;;
     *) die "ledger error at step $step" ;;
   esac
+  if [ "$led" = "already recorded" ]; then
+    if [ "$reused" = 1 ]; then result="skipped (already done)"
+    else result="created again, the ledger said done but it was missing: $result"; fi
+  fi
   SUMMARY+=("| $step | $result | $led | $secs |")
   say "$step: $result (ledger: $led)"
+  notify "Step \`$step\`: $result (ledger: $led, $secs s)"
   [ "$FAIL_AFTER" = "$step" ] && die "forced failure after $step (test hook)"
   return 0
 }
 
 step_branch() {
-  local t=$SECONDS result
+  local t=$SECONDS result reused=0
   api GET "$REPO/git/ref/heads/$BRANCH"
   case $CODE in
-    200) result="reused existing branch" ;;
+    200) result="reused existing branch"; reused=1 ;;
     404) api GET "$REPO/git/ref/heads/main"; [ "$CODE" = 200 ] || api_fail "reading main"
          local sha; sha=$(jq -r '.object.sha' <<<"$RESP")
          api POST "$REPO/git/refs" "$(jq -nc --arg r "refs/heads/$BRANCH" --arg s "$sha" '{ref:$r,sha:$s}')"
@@ -136,7 +160,7 @@ step_branch() {
          result="created branch" ;;
     *)   api_fail "looking for the branch" ;;
   esac
-  record branch "$result" $((SECONDS - t))
+  record branch "$result" $((SECONDS - t)) "$reused"
 }
 
 values_file() {
@@ -163,10 +187,10 @@ YAML
 }
 
 step_folder() {
-  local t=$SECONDS result
+  local t=$SECONDS result reused=0
   api GET "$REPO/contents/services/$SERVICE/values.yaml?ref=$BRANCH"
   case $CODE in
-    200) result="reused existing file" ;;
+    200) result="reused existing file"; reused=1 ;;
     404) local content; content=$(values_file | base64 -w0)
          api PUT "$REPO/contents/services/$SERVICE/values.yaml" \
            "$(jq -nc --arg m "Add service $SERVICE (front door)" --arg c "$content" --arg b "$BRANCH" '{message:$m,content:$c,branch:$b}')"
@@ -174,15 +198,15 @@ step_folder() {
          result="created services/$SERVICE/values.yaml" ;;
     *)   api_fail "looking for the file" ;;
   esac
-  record folder "$result" $((SECONDS - t))
+  record folder "$result" $((SECONDS - t)) "$reused"
 }
 
 step_pull_request() {
-  local t=$SECONDS result
+  local t=$SECONDS result reused=0
   api GET "$REPO/pulls?state=open&head=$GITOPS_OWNER:$BRANCH"
   [ "$CODE" = 200 ] || api_fail "looking for the pull request"
   if [ "$(jq 'length' <<<"$RESP")" -gt 0 ]; then
-    PR_URL=$(jq -r '.[0].html_url' <<<"$RESP"); result="reused open PR"
+    PR_URL=$(jq -r '.[0].html_url' <<<"$RESP"); result="reused open PR"; reused=1
   else
     local body="Added by the front door for \`$SERVICE\` (team: $TEAM, owner: $OWNER).
 
@@ -192,7 +216,7 @@ The image is a placeholder until the service's own build replaces it."
     [ "$CODE" = 201 ] || api_fail "opening the pull request"
     PR_URL=$(jq -r '.html_url' <<<"$RESP"); result="opened PR"
   fi
-  record pull-request "$result" $((SECONDS - t))
+  record pull-request "$result" $((SECONDS - t)) "$reused"
 }
 
 step_branch

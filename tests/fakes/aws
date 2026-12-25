@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+# Fake aws for testing the front door logic only. Emulates just the DynamoDB expressions the
+# ledger uses. It is NOT DynamoDB. Needs FAKE_DIR (a folder for its state).
+import sys, json, fcntl, os, time
+a = sys.argv[1:]
+FD = os.environ["FAKE_DIR"]
+DB = FD + "/db.json"
+def opt(n):
+    return a[a.index(n)+1] if n in a else None
+if a[:2] == ["sts","get-caller-identity"]:
+    print(os.environ.get("FAKE_ARN","arn:aws:sts::1:assumed-role/Person/aamir")); sys.exit(0)
+lk = open(FD + "/lock","w"); fcntl.flock(lk, fcntl.LOCK_EX)
+db = json.load(open(DB)) if os.path.exists(DB) else {}
+key = json.loads(opt("--key"))["service"]["S"]
+if a[:2] == ["dynamodb","delete-item"]:
+    if os.environ.get("FAKE_DELETE_FAIL"): print("An error occurred (AccessDeniedException)", file=sys.stderr); sys.exit(254)
+    db.pop(key,None); json.dump(db,open(DB,"w")); sys.exit(0)
+item = db.setdefault(key,{})
+vals = {k:list(v.values())[0] for k,v in json.loads(opt("--expression-attribute-values")).items()}
+names = json.loads(opt("--expression-attribute-names") or "{}")
+cond, upd = opt("--condition-expression"), opt("--update-expression")
+for k in vals:
+    if k in (":e",":n"): vals[k]=int(vals[k])
+def fail():
+    print("An error occurred (ConditionalCheckFailedException) when calling the UpdateItem operation: The conditional request failed", file=sys.stderr); sys.exit(254)
+g = item.get
+if cond.startswith("attribute_not_exists(lease_owner) OR"):
+    ok = "lease_owner" not in item or item["lease_expires"] < vals[":n"] or item["lease_owner"]==vals[":o"]
+    if not ok: fail()
+    item["lease_owner"]=vals[":o"]; item["lease_expires"]=vals[":e"]
+elif "attribute_not_exists(#s)" in cond:
+    s = names["#s"]
+    ok = g("lease_owner")==vals[":o"] and g("lease_expires",0)>=vals[":n"] and s not in item
+    if not ok: fail()
+    item[s]=vals[":n"]
+elif cond.startswith("lease_owner = :o AND lease_expires >= :n"):
+    if not (g("lease_owner")==vals[":o"] and g("lease_expires",0)>=vals[":n"]): fail()
+    item["lease_checked_at"]=vals[":n"]
+elif cond=="lease_owner = :o":
+    if g("lease_owner")!=vals[":o"]: fail()
+    item.pop("lease_owner"); item.pop("lease_expires",None)
+else:
+    print("fake: unknown condition", cond, file=sys.stderr); sys.exit(1)
+json.dump(db,open(DB,"w"))
