@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# The front door (FD-02 step-runner, FD-04 gitops step).
+#
+# Given a service name, it opens ONE pull request on the gitops repo that adds
+# services/<name>/values.yaml. Run it twice with the same name and the second run
+# creates nothing new.
+#
+# How it stays safe to repeat:
+#   1. It takes a lease in the ledger, so two runs for the same name cannot work at once.
+#   2. Every step LOOKS FIRST (does the branch exist? the file? the PR?) and only creates
+#      what is missing. The ledger then records the step. The ledger cannot make a step
+#      happen once, so the looking is what prevents duplicates.
+#   3. If the service is already on main, it stops and says so.
+#
+# Needs: curl, jq, the AWS CLI (role: dynamodb:UpdateItem on the ledger only), and
+# a GitHub token for the gitops repo (GH_TOKEN, from the GitHub App). The token is never printed.
+#
+# Inputs (environment): SERVICE_NAME, TEAM, OWNER, GH_TOKEN
+# Optional: RUN_ID (default: GITHUB_RUN_ID), FAIL_AFTER=branch|folder (test hook for FD-07)
+set -uo pipefail
+cd "$(dirname "$0")/.."
+source scripts/ledger.sh
+
+API="${GITHUB_API_URL:-https://api.github.com}"
+GITOPS_OWNER="${GITOPS_OWNER:-team-charlie-coderco1}"
+GITOPS_REPO="${GITOPS_REPO:-golden-path-gitops}"
+REPO="/repos/$GITOPS_OWNER/$GITOPS_REPO"
+
+SERVICE="${SERVICE_NAME:-}"
+TEAM="${TEAM:-}"
+OWNER="${OWNER:-}"
+RUN_ID="${RUN_ID:-${GITHUB_RUN_ID:-manual-$$}}"
+FAIL_AFTER="${FAIL_AFTER:-}"
+BRANCH="front-door/$SERVICE"
+
+# The first image is a placeholder that is already proven on the cluster (traefik/whoami),
+# so the service is live on HTTPS straight away. The service's own build replaces it later.
+PLACEHOLDER_REPOSITORY="${PLACEHOLDER_REPOSITORY:-traefik/whoami}"
+PLACEHOLDER_TAG="${PLACEHOLDER_TAG:-v1.10.3}"
+PLACEHOLDER_DIGEST="${PLACEHOLDER_DIGEST:-sha256:43a68d10b9dfcfc3ffbfe4dd42100dc9aeaf29b3a5636c856337a5940f1b4f1c}"
+
+RESERVED="root cert-manager traefik monitoring external-dns argocd default kube-system"
+
+TMP=$(mktemp -d)
+SUMMARY=()      # lines for the summary table
+HAVE_LEASE=0
+FINAL="failed"
+
+say()  { echo "front-door: $*"; }
+die()  { echo "front-door: ERROR: $*" >&2; exit 1; }
+
+finish() {
+  local rc=$?
+  [ "$HAVE_LEASE" = 1 ] && ledger_release "$SERVICE" "$RUN_ID" >/dev/null 2>&1
+  {
+    echo "### Front door: \`${SERVICE:-?}\` ($FINAL)"
+    echo
+    echo "| Step | Result | Ledger | Seconds |"
+    echo "|---|---|---|---|"
+    for line in "${SUMMARY[@]:-}"; do [ -n "$line" ] && echo "$line"; done
+    [ -n "${PR_URL:-}" ] && { echo; echo "Pull request: $PR_URL"; }
+  } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+  rm -rf "$TMP"
+  exit "$rc"
+}
+trap finish EXIT
+
+# ---- GitHub API helper. Result: $CODE (HTTP status) and $RESP (body). Token never printed.
+api() {
+  local method="$1" path="$2" body="${3:-}"
+  local args=(-sS -o "$TMP/resp" -w '%{http_code}' -X "$method"
+    -H "Authorization: Bearer ${GH_TOKEN:?GH_TOKEN is not set}"
+    -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+  [ -n "$body" ] && args+=(-d "$body")
+  CODE=$(curl "${args[@]}" "$API$path") || die "cannot reach GitHub"
+  RESP=$(cat "$TMP/resp")
+}
+api_fail() { die "GitHub answered $CODE for $1: $(jq -r '.message // empty' <<<"$RESP" 2>/dev/null)"; }
+
+# ---- 1. Check the request before anything is touched.
+[ -n "$SERVICE" ] || die "SERVICE_NAME is required"
+[[ "$SERVICE" =~ ^[a-z][a-z0-9-]{1,28}[a-z0-9]$ ]] \
+  || die "bad service name '$SERVICE': 3 to 30 characters, lowercase letters, numbers and hyphens, starting with a letter"
+[[ "$SERVICE" != *--* ]] || die "bad service name '$SERVICE': no double hyphens"
+for r in $RESERVED; do [ "$SERVICE" = "$r" ] && die "'$SERVICE' is a reserved name"; done
+[[ "$TEAM"  =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "TEAM is required (letters, numbers, - _ .)"
+[[ "$OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "OWNER is required (letters, numbers, - _ .)"
+
+# ---- 2. Take the lease.
+ledger_take_lease "$SERVICE" "$RUN_ID"; rc=$?
+case $rc in
+  0) HAVE_LEASE=1 ;;
+  1) say "another run is already handling $SERVICE, nothing to do"
+     FINAL="skipped: another run holds the lease"; trap - EXIT
+     { echo "### Front door: \`$SERVICE\` (skipped)"; echo; echo "Another run holds the lease for this service."; } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+     rm -rf "$TMP"; exit 0 ;;
+  *) die "could not take the lease" ;;
+esac
+
+# ---- 3. Already live? Then there is nothing to create.
+api GET "$REPO/contents/services/$SERVICE/values.yaml?ref=main"
+case $CODE in
+  200) say "$SERVICE is already on main, nothing to create"
+       FINAL="skipped: already on main"
+       SUMMARY+=("| (all) | already on main | - | - |")
+       exit 0 ;;
+  404) ;;
+  *)   api_fail "reading main" ;;
+esac
+
+# ---- Steps. Each looks first, creates only what is missing, then the ledger records it.
+record() {  # record <step> <result> <seconds>
+  local step="$1" result="$2" secs="$3" led
+  ledger_step_done "$SERVICE" "$step" "$RUN_ID" >/dev/null 2>&1; local rc=$?
+  case $rc in
+    0) led="recorded" ;;
+    1) led="already recorded" ;;
+    3) die "lost the lease for $SERVICE, stopping before step $step" ;;
+    *) die "ledger error at step $step" ;;
+  esac
+  SUMMARY+=("| $step | $result | $led | $secs |")
+  say "$step: $result (ledger: $led)"
+  [ "$FAIL_AFTER" = "$step" ] && die "forced failure after $step (test hook)"
+  return 0
+}
+
+step_branch() {
+  local t=$SECONDS result
+  api GET "$REPO/git/ref/heads/$BRANCH"
+  case $CODE in
+    200) result="reused existing branch" ;;
+    404) api GET "$REPO/git/ref/heads/main"; [ "$CODE" = 200 ] || api_fail "reading main"
+         local sha; sha=$(jq -r '.object.sha' <<<"$RESP")
+         api POST "$REPO/git/refs" "$(jq -nc --arg r "refs/heads/$BRANCH" --arg s "$sha" '{ref:$r,sha:$s}')"
+         [ "$CODE" = 201 ] || api_fail "creating the branch"
+         result="created branch" ;;
+    *)   api_fail "looking for the branch" ;;
+  esac
+  record branch "$result" $((SECONDS - t))
+}
+
+values_file() {
+  cat <<YAML
+# Created by the front door. The image below is a placeholder (traefik/whoami) so the
+# service is live straight away. The service's own build replaces it by changing
+# image.repository, image.tag and image.digest in a PR.
+team: $TEAM
+owner: $OWNER
+environment: dev
+image:
+  repository: $PLACEHOLDER_REPOSITORY
+  tag: $PLACEHOLDER_TAG
+  digest: $PLACEHOLDER_DIGEST
+port: 8080
+probes:
+  liveness:
+    path: /health
+  readiness:
+    path: /health
+env:
+  WHOAMI_PORT_NUMBER: "8080"
+YAML
+}
+
+step_folder() {
+  local t=$SECONDS result
+  api GET "$REPO/contents/services/$SERVICE/values.yaml?ref=$BRANCH"
+  case $CODE in
+    200) result="reused existing file" ;;
+    404) local content; content=$(values_file | base64 -w0)
+         api PUT "$REPO/contents/services/$SERVICE/values.yaml" \
+           "$(jq -nc --arg m "Add service $SERVICE (front door)" --arg c "$content" --arg b "$BRANCH" '{message:$m,content:$c,branch:$b}')"
+         [ "$CODE" = 201 ] || api_fail "creating services/$SERVICE/values.yaml"
+         result="created services/$SERVICE/values.yaml" ;;
+    *)   api_fail "looking for the file" ;;
+  esac
+  record folder "$result" $((SECONDS - t))
+}
+
+step_pull_request() {
+  local t=$SECONDS result
+  api GET "$REPO/pulls?state=open&head=$GITOPS_OWNER:$BRANCH"
+  [ "$CODE" = 200 ] || api_fail "looking for the pull request"
+  if [ "$(jq 'length' <<<"$RESP")" -gt 0 ]; then
+    PR_URL=$(jq -r '.[0].html_url' <<<"$RESP"); result="reused open PR"
+  else
+    local body="Added by the front door for \`$SERVICE\` (team: $TEAM, owner: $OWNER).
+
+This adds services/$SERVICE/values.yaml. Argo CD deploys it after merge, at https://$SERVICE.linkly-platform.click.
+The image is a placeholder until the service's own build replaces it."
+    api POST "$REPO/pulls" "$(jq -nc --arg t "Add service $SERVICE" --arg h "$BRANCH" --arg b "$body" '{title:$t,head:$h,base:"main",body:$b}')"
+    [ "$CODE" = 201 ] || api_fail "opening the pull request"
+    PR_URL=$(jq -r '.html_url' <<<"$RESP"); result="opened PR"
+  fi
+  record pull-request "$result" $((SECONDS - t))
+}
+
+step_branch
+step_folder
+step_pull_request
+
+FINAL="done"
+say "done. Pull request: $PR_URL"
