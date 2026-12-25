@@ -18,10 +18,20 @@ on:
         required: true
         type: string
 
+      dev-service:
+        description: "GitOps service name for automatic dev digest updates"
+        required: false
+        type: string
+        default: ""
+
     outputs:
       image-uri:
         description: "Tagged image URI"
         value: ${{ jobs.publish.outputs.image-uri }}
+
+      digest:
+        description: "Published image digest"
+        value: ${{ jobs.publish.outputs.image-digest }}
 
       image-digest:
         description: "Published image digest"
@@ -39,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
 
     permissions:
       contents: read
@@ -52,10 +62,15 @@ jobs:
       AWS_REGION: eu-west-2
       ECR_REPOSITORY: ${{ inputs.ecr-repository }}
       AWS_ACCOUNT_ID: ${{ inputs.aws-account-id }}
-      IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      IMAGE_TAG: ${{ github.sha }}
 
     steps:
       - name: Validate inputs
+        if: >-
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          !github.event.repository.is_template &&
+          github.repository != 'team-charlie-coderco1/golden-path-go-template'
         shell: bash
         run: |
           set -euo pipefail
@@ -71,32 +86,46 @@ jobs:
           fi
 
       - name: Checkout service repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
 
-      - name: Build container image
-        shell: bash
-        run: |
-          set -euo pipefail
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-          docker build \
-            --platform linux/amd64 \
-            --tag "service-build:${IMAGE_TAG}" \
-            .
+      - name: Build container image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: service-build:${{ env.IMAGE_TAG }}
+          load: true
+          push: false
+          cache-from: type=gha,scope=service-build-${{ inputs.ecr-repository }}
+          cache-to: type=gha,mode=max,scope=service-build-${{ inputs.ecr-repository }}
 
       # TEAMCHARLI-42: Add the vulnerability scan gate
       # and SBOM generation here, before publishing.
 
       - name: Save container image
+        if: >-
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          !github.event.repository.is_template &&
+          github.repository != 'team-charlie-coderco1/golden-path-go-template'
         shell: bash
         run: |
           set -euo pipefail
           docker save "service-build:${IMAGE_TAG}" -o image.tar
 
       - name: Upload container image
+        if: >-
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          !github.event.repository.is_template &&
+          github.repository != 'team-charlie-coderco1/golden-path-go-template'
         id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: container-image-${{ github.run_id }}-${{ github.run_attempt }}
           path: image.tar
@@ -108,6 +137,16 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
+
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      !github.event.repository.is_template &&
+      github.repository != 'team-charlie-coderco1/golden-path-go-template'
+
+    concurrency:
+      group: ecr-publish-${{ inputs.aws-account-id }}-${{ inputs.ecr-repository }}-${{ github.sha }}
+      cancel-in-progress: false
 
     permissions:
       id-token: write
@@ -125,7 +164,7 @@ jobs:
 
     steps:
       - name: Download container image
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: image-artifact
@@ -138,7 +177,7 @@ jobs:
           docker image inspect "service-build:${IMAGE_TAG}" > /dev/null
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ inputs.aws-role-arn }}
           aws-region: eu-west-2
@@ -166,15 +205,34 @@ jobs:
           REPOSITORY_URI="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}"
           IMAGE_URI="${REPOSITORY_URI}:${IMAGE_TAG}"
 
-          docker tag "service-build:${IMAGE_TAG}" "$IMAGE_URI"
-          docker push "$IMAGE_URI"
+          lookup_digest() {
+            aws ecr describe-images \
+              --region "$AWS_REGION" \
+              --repository-name "$ECR_REPOSITORY" \
+              --image-ids "imageTag=${IMAGE_TAG}" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text
+          }
 
-          DIGEST=$(aws ecr describe-images \
-            --region "$AWS_REGION" \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-ids "imageTag=${IMAGE_TAG}" \
-            --query 'imageDetails[0].imageDigest' \
-            --output text)
+          ERROR_FILE=$(mktemp)
+          trap 'rm -f "$ERROR_FILE"' EXIT
+
+          if DIGEST=$(lookup_digest 2>"$ERROR_FILE"); then
+            echo "Image already exists. Skipping push."
+
+          elif grep -Fq '(ImageNotFoundException)' "$ERROR_FILE"; then
+            echo "Image does not exist. Publishing image."
+
+            docker tag "service-build:${IMAGE_TAG}" "$IMAGE_URI"
+            docker push "$IMAGE_URI"
+
+            DIGEST=$(lookup_digest)
+
+          else
+            echo "::error::Unable to determine whether image exists"
+            cat "$ERROR_FILE" >&2
+            exit 1
+          fi
 
           if [[ ! "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "::error::Invalid image digest returned by ECR"
@@ -203,3 +261,103 @@ jobs:
         run: |
           docker logout \
             "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+  update-dev:
+    name: Update Development Image Digest
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: gitops-dev
+
+    if: inputs.dev-service != '' && needs.publish.result == 'success'
+
+    permissions: {}
+
+    concurrency:
+      group: update-dev-${{ inputs.dev-service }}
+      cancel-in-progress: false
+
+    env:
+      SERVICE: ${{ inputs.dev-service }}
+      DIGEST: ${{ needs.publish.outputs.image-digest }}
+      IMAGE_REFERENCE: ${{ needs.publish.outputs.image-reference }}
+
+    steps:
+      - name: Generate GitOps Writer App token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.GITOPS_WRITER_APP_ID }}
+          private-key: ${{ secrets.GITOPS_WRITER_APP_PRIVATE_KEY }}
+          owner: team-charlie-coderco1
+          repositories: golden-path-gitops
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout GitOps repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: team-charlie-coderco1/golden-path-gitops
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Update development image digest
+        id: update
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$SERVICE" =~ ^[a-z0-9][a-z0-9-]*$ ]]
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          DEV="services/$SERVICE/dev/values.yaml"
+
+          test -f "$DEV"
+          test "$(realpath "$DEV")" = "$GITHUB_WORKSPACE/$DEV"
+
+          REPO=$(yq -r '.image.repository' "$DEV")
+          CURRENT=$(yq -r '.image.digest' "$DEV")
+
+          [[ "$(yq -r '.environment' "$DEV")" == "dev" ]]
+          [[ "$IMAGE_REFERENCE" == "$REPO@$DIGEST" ]]
+          [[ "$CURRENT" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          if [[ "$CURRENT" == "$DIGEST" ]]; then
+            echo "Development already uses the published digest"
+            exit 0
+          fi
+
+          sed -i "s|^  digest: $CURRENT$|  digest: $DIGEST|" "$DEV"
+
+          test "$(git diff --name-only)" = "$DEV"
+          test "$(git diff --numstat)" = "$(printf '1\t1\t%s' "$DEV")"
+          test "$(yq -r '.image.digest' "$DEV")" = "$DIGEST"
+
+          git diff --check
+
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Create development digest pull request
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          BRANCH="update-dev/$SERVICE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+          git config user.name "team-charlie-gitops-writer[bot]"
+          git config user.email "team-charlie-gitops-writer[bot]@users.noreply.github.com"
+
+          git switch -c "$BRANCH"
+          git add "services/$SERVICE/dev/values.yaml"
+          git commit -m "chore(dev): update $SERVICE image digest"
+          git push origin "$BRANCH"
+
+          gh pr create \
+            --repo team-charlie-coderco1/golden-path-gitops \
+            --base main \
+            --head "$BRANCH" \
+            --title "Update $SERVICE development image digest" \
+            --body "Update $SERVICE to $DIGEST from $GITHUB_REPOSITORY at $GITHUB_SHA."
