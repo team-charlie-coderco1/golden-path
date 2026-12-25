@@ -8,6 +8,7 @@ The platform repo for Linkly's internal developer platform. It holds the Terrafo
 
 | Guide | Purpose |
 |---|---|
+| [Shared workflows](shared-workflows.md) | Use versioned GitHub Actions workflows and understand the release policy. |
 | [Build and push](build-and-push.md) | Build container images and publish them to Amazon ECR. |
 | [Image promotion](image-promotion.md) | Promote a tested image from dev to prod, verify deployment and perform a rollback. |
 
