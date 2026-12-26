@@ -174,6 +174,21 @@ kubectl get applicationsets -n argocd
 
 The platform applications should report `Synced` and `Healthy`. The `services` ApplicationSet should be present.
 
+#### Manual fallback
+
+If automatic bootstrapping fails after Terraform has successfully provisioned the platform, identify the failed step in GitHub Actions and continue manually from that point.
+
+1. Authenticate to AWS and configure kubectl access to the cluster.
+2. If installation failed, apply the same Argo CD v3.6.7 installation manifest used by the workflow.
+3. Wait for the Argo CD deployments and application controller to become ready.
+4. If repository registration failed, retrieve the existing read-only deploy key from SSM and create the GitOps repository Secret using the same commands as the workflow.
+5. From the GitOps repository, apply the root Application using `kubectl apply -n argocd -f bootstrap/root-app.yaml`.
+6. Run the verification commands above and confirm the applications are Synced and Healthy.
+
+Only complete the remaining steps. Record any manual intervention in the deployment log.
+
+**Do not install Argo CD using Helm on top of the manifest-based installation.** The two installation methods can conflict and attempt to manage the same Kubernetes resources.
+
 #### Troubleshooting
 
 | Symptom | Resolution |
