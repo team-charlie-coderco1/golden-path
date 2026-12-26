@@ -1,4 +1,6 @@
 locals {
+  ebs_csi_role_arn = "arn:aws:iam::673664038538:role/linkly-platform-ebs-csi-role"
+
   platform_role_arns = [
     "arn:aws:iam::673664038538:role/linkly-platform-eks-cluster-role",
     "arn:aws:iam::673664038538:role/linkly-platform-eks-node-role",
@@ -17,6 +19,12 @@ resource "aws_iam_role_policy" "apply_provisioning" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
+      {
+        Sid      = "ReadGitOpsDeployKey"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:eu-west-2:673664038538:parameter/golden-path/argocd/gitops-deploy-key"
+      },
       {
         Sid    = "ServiceBucketManagement"
         Effect = "Allow"
@@ -181,7 +189,7 @@ resource "aws_iam_role_policy" "apply_provisioning" {
           "iam:TagRole",
           "iam:UntagRole"
         ]
-        Resource = local.platform_role_arns
+        Resource = concat(local.platform_role_arns, [local.ebs_csi_role_arn])
       },
       {
         Sid    = "ApprovedPolicyAttachments"
@@ -199,6 +207,31 @@ resource "aws_iam_role_policy" "apply_provisioning" {
               "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",
               "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"
             ]
+          }
+        }
+      },
+      {
+        Sid    = "EBSCSIPolicyAttachment"
+        Effect = "Allow"
+        Action = [
+          "iam:AttachRolePolicy",
+          "iam:DetachRolePolicy"
+        ]
+        Resource = local.ebs_csi_role_arn
+        Condition = {
+          ArnEquals = {
+            "iam:PolicyARN" = "arn:aws:iam::aws:policy/AmazonEBSCSIDriverPolicyV2"
+          }
+        }
+      },
+      {
+        Sid      = "PassEBSCSIRole"
+        Effect   = "Allow"
+        Action   = "iam:PassRole"
+        Resource = local.ebs_csi_role_arn
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = "pods.eks.amazonaws.com"
           }
         }
       },

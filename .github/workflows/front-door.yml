@@ -1,0 +1,71 @@
+# The front door: opens one PR on the gitops repo that adds a new service.
+# Start it by hand: Actions, Front door, Run workflow. It runs from main only.
+name: Front door
+
+on:
+  workflow_dispatch:
+    inputs:
+      service_name:
+        description: "Service name: 3 to 30 characters, lowercase letters, numbers and hyphens"
+        required: true
+        type: string
+      team:
+        description: "Team that owns the service (becomes the team label)"
+        required: true
+        type: string
+      owner:
+        description: "Person or team to contact (becomes the owner annotation)"
+        required: true
+        type: string
+      fail_after:
+        description: "TEST ONLY: stop with an error after this step, to prove a re-run resumes"
+        required: false
+        default: "none"
+        type: choice
+        options: ["none", "branch", "folder"]
+
+permissions: {}
+
+# A second layer on top of the ledger lease. The ledger is the real guard.
+concurrency:
+  group: front-door-${{ inputs.service_name }}
+  cancel-in-progress: false
+
+jobs:
+  create-service:
+    name: Create ${{ inputs.service_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      id-token: write   # sign in to AWS with OIDC (ledger table only)
+      contents: read    # read this repo's scripts
+    steps:
+      - name: Check out the scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - name: Sign in to AWS (can only update the ledger table)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: arn:aws:iam::673664038538:role/team-charlie-front-door
+          aws-region: eu-west-2
+          allowed-account-ids: "673664038538"
+
+      - name: Get a short-lived token for the gitops repo only
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2
+        with:
+          app-id: ${{ secrets.FRONT_DOOR_APP_ID }}
+          private-key: ${{ secrets.FRONT_DOOR_APP_PRIVATE_KEY }}
+          owner: team-charlie-coderco1
+          repositories: golden-path-gitops
+
+      - name: Create the service
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SERVICE_NAME: ${{ inputs.service_name }}
+          TEAM: ${{ inputs.team }}
+          OWNER: ${{ inputs.owner }}
+          FAIL_AFTER: ${{ inputs.fail_after == 'none' && '' || inputs.fail_after }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash scripts/front-door.sh

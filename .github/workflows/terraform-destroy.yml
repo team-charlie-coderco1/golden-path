@@ -113,7 +113,15 @@ jobs:
               (.change.actions == ["read"]) or
               (
                 .change.actions == ["delete"] and
-                (.module_address // "" | test("^module\\.(vpc|iam|eks|pod_identity|pod_identity_cert_manager|pod_identity_external_dns)$")) and
+                (
+                  (.module_address // "" | test("^module\\.(vpc|iam|eks|pod_identity|pod_identity_cert_manager|pod_identity_external_dns|pod_identity_ebs_csi)$")) or
+                  (
+                    .address == "aws_eks_addon.ebs_csi_driver" and
+                    .type == "aws_eks_addon" and
+                    .change.before.addon_name == "aws-ebs-csi-driver" and
+                    .change.before.cluster_name == "linkly-platform"
+                  )
+                ) and
                 .type != "aws_iam_openid_connect_provider" and
                 .type != "aws_s3_bucket" and
                 .type != "aws_s3_bucket_policy" and
@@ -125,7 +133,8 @@ jobs:
                     "linkly-platform-eks-node-role",
                     "linkly-platform-role",
                     "linkly-platform-cert-manager-role",
-                    "linkly-platform-external-dns-role"
+                    "linkly-platform-external-dns-role",
+                    "linkly-platform-ebs-csi-role"
                   ))
                 )
               )

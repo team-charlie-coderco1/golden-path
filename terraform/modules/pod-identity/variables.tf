@@ -38,7 +38,6 @@ variable "default_tags" {
 variable "permissions_boundary_arn" {
   description = "The ARN of the permissions boundary to apply to the IAM role"
   type        = string
-  default     = null
 }
 
 variable "named_policy_arns" {

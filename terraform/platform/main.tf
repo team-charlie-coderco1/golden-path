@@ -39,6 +39,8 @@ module "pod_identity" {
   namespace       = var.pod_identity_namespace
   service_account = var.pod_identity_service_account
   eks_cluster_arn = module.eks.eks_cluster_arn
+
+  permissions_boundary_arn = null
 }
 
 data "aws_iam_policy_document" "cert_manager_dns" {
@@ -72,6 +74,8 @@ module "pod_identity_cert_manager" {
   eks_cluster_arn    = module.eks.eks_cluster_arn
   default_tags       = var.default_tags
   inline_policy_json = data.aws_iam_policy_document.cert_manager_dns.json
+
+  permissions_boundary_arn = null
 }
 
 data "aws_iam_policy_document" "external_dns" {
@@ -103,4 +107,6 @@ module "pod_identity_external_dns" {
   eks_cluster_arn    = module.eks.eks_cluster_arn
   default_tags       = var.default_tags
   inline_policy_json = data.aws_iam_policy_document.external_dns.json
+
+  permissions_boundary_arn = null
 }

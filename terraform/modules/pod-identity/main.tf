@@ -1,3 +1,7 @@
+data "aws_caller_identity" "boundary" {}
+
+data "aws_partition" "boundary" {}
+
 data "aws_iam_policy_document" "pod_identity_trust" {
   statement {
     effect = "Allow"
@@ -44,6 +48,26 @@ resource "aws_iam_role" "workload" {
 
   tags                 = var.default_tags
   permissions_boundary = var.permissions_boundary_arn
+
+  lifecycle {
+    precondition {
+      condition = (
+        contains([
+          "linkly-platform-role",
+          "linkly-platform-cert-manager-role",
+          "linkly-platform-external-dns-role",
+          "linkly-platform-ebs-csi-role"
+        ], var.role_name)
+        ||
+        (
+          startswith(var.role_name, "linkly-svc-") &&
+          var.permissions_boundary_arn == "arn:${data.aws_partition.boundary.partition}:iam::${data.aws_caller_identity.boundary.account_id}:policy/linkly-service-permissions-boundary"
+        )
+      )
+
+      error_message = "Service roles must use the linkly-svc- prefix and the approved service permissions boundary."
+    }
+  }
 }
 
 resource "aws_iam_role_policy_attachment" "workload" {

@@ -16,6 +16,8 @@ module "pod_identity" {
   service_account = "example"
   role_name       = "linkly-svc-example-role"
 
+  permissions_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/linkly-service-permissions-boundary"
+
   named_policy_arns = {
     s3 = module.service_s3.policy_arn
   }

@@ -8,6 +8,7 @@ The platform repo for Linkly's internal developer platform. It holds the Terrafo
 
 | Guide | Purpose |
 |---|---|
+| [Shared workflows](shared-workflows.md) | Use versioned GitHub Actions workflows and understand the release policy. |
 | [Build and push](build-and-push.md) | Build container images and publish them to Amazon ECR. |
 | [Image promotion](image-promotion.md) | Promote a tested image from dev to prod, verify deployment and perform a rollback. |
 
@@ -138,6 +139,65 @@ Both roles log in through GitHub OIDC. The role trust policies accept only this 
 
 - Plan role: `repo:yassinsuleiman/golden-path:pull_request`
 - Apply role: `repo:yassinsuleiman/golden-path:ref:refs/heads/main`
+
+### Automated Kubernetes and Argo CD bootstrap
+
+Following a successful platform Terraform apply, the pipeline automatically:
+
+1. Configures kubectl access to the `linkly-platform` EKS cluster.
+2. Waits for Kubernetes nodes to become Ready.
+3. Installs Argo CD using a pinned version.
+4. Retrieves the read-only GitOps deploy key from AWS Systems Manager Parameter Store.
+5. Registers the `golden-path-gitops` repository with Argo CD.
+6. Applies the root Application from `bootstrap/root-app.yaml`.
+7. Verifies platform application synchronisation and health.
+
+Bootstrap runs only for successful platform deployments. Service-only deployments skip these steps.
+
+#### Prerequisites
+
+- The GitHub Actions runner must have network access to the EKS API endpoint.
+- The Terraform apply role must have Kubernetes administrator access.
+- The apply role must have `ssm:GetParameter` access to `/golden-path/argocd/gitops-deploy-key`.
+- The read-only deploy key must be registered with the GitOps repository.
+
+#### Verification
+
+```bash
+aws eks update-kubeconfig --region eu-west-2 --name linkly-platform
+
+kubectl get nodes
+kubectl get pods -n argocd
+kubectl get applications -n argocd
+kubectl get applicationsets -n argocd
+```
+
+The platform applications should report `Synced` and `Healthy`. The `services` ApplicationSet should be present.
+
+#### Manual fallback
+
+If automatic bootstrapping fails after Terraform has successfully provisioned the platform, identify the failed step in GitHub Actions and continue manually from that point.
+
+1. Authenticate to AWS and configure kubectl access to the cluster.
+2. If installation failed, apply the same Argo CD v3.6.7 installation manifest used by the workflow.
+3. Wait for the Argo CD deployments and application controller to become ready.
+4. If repository registration failed, retrieve the existing read-only deploy key from SSM and create the GitOps repository Secret using the same commands as the workflow.
+5. From the GitOps repository, apply the root Application using `kubectl apply -n argocd -f bootstrap/root-app.yaml`.
+6. Run the verification commands above and confirm the applications are Synced and Healthy.
+
+Only complete the remaining steps. Record any manual intervention in the deployment log.
+
+**Do not install Argo CD using Helm on top of the manifest-based installation.** The two installation methods can conflict and attempt to manage the same Kubernetes resources.
+
+#### Troubleshooting
+
+| Symptom | Resolution |
+|---|---|
+| EKS connection timeout | Check runner connectivity and authorised EKS access CIDRs. |
+| Kubernetes access denied | Verify the apply role has cluster access. |
+| SSM AccessDenied | Verify the deploy key parameter and apply role permissions. |
+| GitOps authentication failure | Verify the read-only SSH deploy key and repository URL. |
+| Application OutOfSync or Degraded | Inspect the affected Application and its Kubernetes events. |
 
 ## 7. Teardown and verification **[NOT BUILT YET]**
 
