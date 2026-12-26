@@ -103,13 +103,14 @@ locals {
   destroy_cluster_arn = "arn:aws:eks:eu-west-2:673664038538:cluster/linkly-platform"
 
   # New roles go LAST so the earlier positions do not move:
-  # [3] cert-manager, [4] ExternalDNS.
+  # [3] cert-manager, [4] ExternalDNS, [5] EBS CSI.
   destroy_platform_role_arns = [
     "arn:aws:iam::673664038538:role/linkly-platform-eks-cluster-role",
     "arn:aws:iam::673664038538:role/linkly-platform-eks-node-role",
     "arn:aws:iam::673664038538:role/linkly-platform-role",
     "arn:aws:iam::673664038538:role/linkly-platform-cert-manager-role",
     "arn:aws:iam::673664038538:role/linkly-platform-external-dns-role",
+    "arn:aws:iam::673664038538:role/linkly-platform-ebs-csi-role",
   ]
 }
 
