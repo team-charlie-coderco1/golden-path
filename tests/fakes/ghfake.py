@@ -11,9 +11,10 @@ def issue(body,assoc="MEMBER",labels=("new-service",),state="open",login="aamir"
     return {"body":body,"author_association":assoc,"labels":[{"name":l} for l in labels],"state":state,"user":{"login":login}}
 S = {"issues":{1:issue(form("orders")),2:issue(form("stranger"),assoc="NONE"),3:issue(form("Bad_Name!`@everyone")),
    4:issue(form("nolabel"),labels=()),5:issue(form("worker1",wl="Worker")),6:issue(form("search",aws="S3 bucket")),
-   7:issue(form("billing")),8:issue(form("traefik"))},"comments":{},
+   7:issue(form("billing")),8:issue(form("traefik")),9:issue(form("invoices"))},"comments":{},
    "refs": {"heads/main": "a"*40}, "files": {}, "pulls": [], "calls": []}
-S["files"][("main","services/whoami/values.yaml")] = "x"
+for _f in ("services/whoami/dev/values.yaml","services/whoami/prod/values.yaml","services/halflive/dev/values.yaml"):
+    S["files"][("main",_f)] = "x"
 class H(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def send(self, code, obj=None):
@@ -54,7 +55,7 @@ class H(BaseHTTPRequestHandler):
                 x = {"head":body["head"],"state":"open","html_url":f"https://example.test/pull/{len(S['pulls'])+1}","title":body["title"]}
                 S["pulls"].append(x); return self.send(201,x)
             if method=="GET" and r=="_state":
-                return self.send(200,{"pulls":len(S["pulls"]),"branches":[k for k in S["refs"] if k!="heads/main"],"files":[f"{b}:{pp}" for (b,pp) in S["files"] if b!="main"],"calls":S["calls"]})
+                return self.send(200,{"pulls":len(S["pulls"]),"branches":[k for k in S["refs"] if k!="heads/main"],"files":[f"{b}:{pp}" for (b,pp) in S["files"] if b!="main"],"contents":{f"{b}:{pp}":c for (b,pp),c in S["files"].items() if b!="main"},"calls":S["calls"]})
             self.send(404,{"message":"unhandled "+method+" "+p})
     def do_GET(self): self.handle_any("GET")
     def do_POST(self): self.handle_any("POST")

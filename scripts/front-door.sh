@@ -2,8 +2,9 @@
 # The front door (FD-02 step-runner, FD-04 gitops step).
 #
 # Given a service name, it opens ONE pull request on the gitops repo that adds
-# services/<name>/values.yaml. Run it twice with the same name and the second run
-# creates nothing new.
+#   services/<name>/dev/values.yaml  and  services/<name>/prod/values.yaml
+# (the layout the services ApplicationSet watches: one Argo app per folder).
+# Run it twice with the same name and the second run creates nothing new.
 #
 # How it stays safe to repeat:
 #   1. It takes a lease in the ledger, so two runs for the same name cannot work at once.
@@ -16,7 +17,7 @@
 # a GitHub token for the gitops repo (GH_TOKEN, from the GitHub App). The token is never printed.
 #
 # Inputs (environment): SERVICE_NAME, TEAM, OWNER, GH_TOKEN
-# Optional: RUN_ID (default: GITHUB_RUN_ID), FAIL_AFTER=branch|folder (test hook for FD-07)
+# Optional: RUN_ID (default: GITHUB_RUN_ID), FAIL_AFTER=branch|dev-file|folder (test hook for FD-07)
 #   ISSUE_NUMBER + ISSUE_TOKEN: post each step as a comment on the request issue
 #   (the issue is in this repo, GITHUB_REPOSITORY; the token only needs issues: write)
 set -uo pipefail
@@ -40,7 +41,9 @@ BRANCH="front-door/$SERVICE"
 # so the service is live on HTTPS straight away. The service's own build replaces it later.
 PLACEHOLDER_REPOSITORY="${PLACEHOLDER_REPOSITORY:-traefik/whoami}"
 PLACEHOLDER_TAG="${PLACEHOLDER_TAG:-v1.10.3}"
-PLACEHOLDER_DIGEST="${PLACEHOLDER_DIGEST:-sha256:43a68d10b9dfcfc3ffbfe4dd42100dc9aeaf29b3a5636c856337a5940f1b4f1c}"
+# Same digest as services/whoami in the gitops repo, which is known to run on the cluster.
+PLACEHOLDER_DIGEST="${PLACEHOLDER_DIGEST:-sha256:02d8fe035f170f91cbb5e458a57f4cefab747436f8244a0eb2d66785fe5e565f}"
+ENVIRONMENTS="dev prod"
 
 RESERVED="root cert-manager traefik monitoring external-dns argocd default kube-system"
 
@@ -116,16 +119,18 @@ case $rc in
   *) die "could not take the lease" ;;
 esac
 
-# ---- 3. Already live? Then there is nothing to create.
-api GET "$REPO/contents/services/$SERVICE/values.yaml?ref=main"
-case $CODE in
-  200) say "$SERVICE is already on main, nothing to create"
-       FINAL="skipped: already on main"
-       SUMMARY+=("| (all) | already on main | - | - |")
-       exit 0 ;;
-  404) ;;
-  *)   api_fail "reading main" ;;
-esac
+# ---- 3. Already on main (any environment)? Then leave it alone, even if only one exists.
+for env in $ENVIRONMENTS; do
+  api GET "$REPO/contents/services/$SERVICE/$env/values.yaml?ref=main"
+  case $CODE in
+    200) say "$SERVICE is already on main ($env), nothing to create"
+         FINAL="skipped: already on main"
+         SUMMARY+=("| (all) | already on main ($env) | - | - |")
+         exit 0 ;;
+    404) ;;
+    *)   api_fail "reading main" ;;
+  esac
+done
 
 # ---- Steps. Each looks first, creates only what is missing, then the ledger records it.
 record() {  # record <step> <what happened> <seconds> <reused: 1 if it already existed>
@@ -163,14 +168,14 @@ step_branch() {
   record branch "$result" $((SECONDS - t)) "$reused"
 }
 
-values_file() {
+values_file() {  # values_file <dev|prod>
   cat <<YAML
 # Created by the front door. The image below is a placeholder (traefik/whoami) so the
 # service is live straight away. The service's own build replaces it by changing
 # image.repository, image.tag and image.digest in a PR.
 team: $TEAM
 owner: $OWNER
-environment: dev
+environment: $1
 image:
   repository: $PLACEHOLDER_REPOSITORY
   tag: $PLACEHOLDER_TAG
@@ -186,18 +191,26 @@ env:
 YAML
 }
 
-step_folder() {
-  local t=$SECONDS result reused=0
-  api GET "$REPO/contents/services/$SERVICE/values.yaml?ref=$BRANCH"
-  case $CODE in
-    200) result="reused existing file"; reused=1 ;;
-    404) local content; content=$(values_file | base64 -w0)
-         api PUT "$REPO/contents/services/$SERVICE/values.yaml" \
-           "$(jq -nc --arg m "Add service $SERVICE (front door)" --arg c "$content" --arg b "$BRANCH" '{message:$m,content:$c,branch:$b}')"
-         [ "$CODE" = 201 ] || api_fail "creating services/$SERVICE/values.yaml"
-         result="created services/$SERVICE/values.yaml" ;;
-    *)   api_fail "looking for the file" ;;
-  esac
+step_folder() {  # one file per environment; each is looked for first, only missing ones are made
+  local t=$SECONDS env made="" kept="" content
+  for env in $ENVIRONMENTS; do
+    local path="services/$SERVICE/$env/values.yaml"
+    api GET "$REPO/contents/$path?ref=$BRANCH"
+    case $CODE in
+      200) kept="$kept $env" ;;
+      404) content=$(values_file "$env" | base64 -w0)
+           api PUT "$REPO/contents/$path" \
+             "$(jq -nc --arg m "Add $SERVICE $env (front door)" --arg c "$content" --arg b "$BRANCH" '{message:$m,content:$c,branch:$b}')"
+           [ "$CODE" = 201 ] || api_fail "creating $path"
+           made="$made $env"
+           [ "$FAIL_AFTER" = "dev-file" ] && [ "$env" = dev ] && die "forced failure after the dev file (test hook)" ;;
+      *)   api_fail "looking for $path" ;;
+    esac
+  done
+  local result reused=0
+  if [ -z "$made" ]; then result="reused existing files (${kept# })"; reused=1
+  elif [ -z "$kept" ]; then result="created values.yaml in ${made# }"
+  else result="created${made}, reused${kept}"; fi
   record folder "$result" $((SECONDS - t)) "$reused"
 }
 
@@ -210,8 +223,9 @@ step_pull_request() {
   else
     local body="Added by the front door for \`$SERVICE\` (team: $TEAM, owner: $OWNER).
 
-This adds services/$SERVICE/values.yaml. Argo CD deploys it after merge, at https://$SERVICE.linkly-platform.click.
-The image is a placeholder until the service's own build replaces it."
+This adds services/$SERVICE/dev/values.yaml and services/$SERVICE/prod/values.yaml.
+After merge, Argo CD deploys $SERVICE-dev and $SERVICE-prod.
+The image is a placeholder (traefik/whoami) until the service's own build replaces it."
     api POST "$REPO/pulls" "$(jq -nc --arg t "Add service $SERVICE" --arg h "$BRANCH" --arg b "$body" '{title:$t,head:$h,base:"main",body:$b}')"
     [ "$CODE" = 201 ] || api_fail "opening the pull request"
     PR_URL=$(jq -r '.html_url' <<<"$RESP"); result="opened PR"
