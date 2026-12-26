@@ -55,7 +55,8 @@ resource "aws_iam_role" "workload" {
         contains([
           "linkly-platform-role",
           "linkly-platform-cert-manager-role",
-          "linkly-platform-external-dns-role"
+          "linkly-platform-external-dns-role",
+          "linkly-platform-ebs-csi-role"
         ], var.role_name)
         ||
         (
