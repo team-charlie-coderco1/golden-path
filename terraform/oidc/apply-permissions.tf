@@ -18,6 +18,12 @@ resource "aws_iam_role_policy" "apply_provisioning" {
     Version = "2012-10-17"
     Statement = [
       {
+        Sid      = "ReadGitOpsDeployKey"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:eu-west-2:673664038538:parameter/golden-path/argocd/gitops-deploy-key"
+      },
+      {
         Sid    = "ServiceBucketManagement"
         Effect = "Allow"
         Action = [

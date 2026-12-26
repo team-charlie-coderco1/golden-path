@@ -140,6 +140,50 @@ Both roles log in through GitHub OIDC. The role trust policies accept only this 
 - Plan role: `repo:yassinsuleiman/golden-path:pull_request`
 - Apply role: `repo:yassinsuleiman/golden-path:ref:refs/heads/main`
 
+### Automated Kubernetes and Argo CD bootstrap
+
+Following a successful platform Terraform apply, the pipeline automatically:
+
+1. Configures kubectl access to the `linkly-platform` EKS cluster.
+2. Waits for Kubernetes nodes to become Ready.
+3. Installs Argo CD using a pinned version.
+4. Retrieves the read-only GitOps deploy key from AWS Systems Manager Parameter Store.
+5. Registers the `golden-path-gitops` repository with Argo CD.
+6. Applies the root Application from `bootstrap/root-app.yaml`.
+7. Verifies platform application synchronisation and health.
+
+Bootstrap runs only for successful platform deployments. Service-only deployments skip these steps.
+
+#### Prerequisites
+
+- The GitHub Actions runner must have network access to the EKS API endpoint.
+- The Terraform apply role must have Kubernetes administrator access.
+- The apply role must have `ssm:GetParameter` access to `/golden-path/argocd/gitops-deploy-key`.
+- The read-only deploy key must be registered with the GitOps repository.
+
+#### Verification
+
+```bash
+aws eks update-kubeconfig --region eu-west-2 --name linkly-platform
+
+kubectl get nodes
+kubectl get pods -n argocd
+kubectl get applications -n argocd
+kubectl get applicationsets -n argocd
+```
+
+The platform applications should report `Synced` and `Healthy`. The `services` ApplicationSet should be present.
+
+#### Troubleshooting
+
+| Symptom | Resolution |
+|---|---|
+| EKS connection timeout | Check runner connectivity and authorised EKS access CIDRs. |
+| Kubernetes access denied | Verify the apply role has cluster access. |
+| SSM AccessDenied | Verify the deploy key parameter and apply role permissions. |
+| GitOps authentication failure | Verify the read-only SSH deploy key and repository URL. |
+| Application OutOfSync or Degraded | Inspect the affected Application and its Kubernetes events. |
+
 ## 7. Teardown and verification **[NOT BUILT YET]**
 
 > To be written once the teardown script exists. It must cover:
