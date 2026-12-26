@@ -1,0 +1,69 @@
+# Starts the front door from a "New service" issue.
+# It runs from main only (an issues event always uses the default branch's copy of this file).
+# To resume or repeat a request: Actions, Front door (issue), Run workflow, with the issue number.
+name: Front door (issue)
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "The number of the New service issue"
+        required: true
+        type: string
+      fail_after:
+        description: "TEST ONLY: stop with an error after this step, to prove a re-run resumes"
+        required: false
+        default: "none"
+        type: choice
+        options: ["none", "branch", "folder"]
+
+permissions: {}
+
+concurrency:
+  group: front-door-issue-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  create-service:
+    name: Create the service from the issue
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only the default branch, and only issues that used the form (the label comes from it).
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(github.event.issue.labels.*.name, 'new-service'))
+    permissions:
+      id-token: write   # sign in to AWS with OIDC (ledger table only)
+      contents: read    # read this repo's scripts
+      issues: write     # comment progress on the issue
+    steps:
+      - name: Check out the scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - name: Sign in to AWS (can only update the ledger table)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: arn:aws:iam::673664038538:role/team-charlie-front-door
+          aws-region: eu-west-2
+          allowed-account-ids: "673664038538"
+
+      - name: Get a short-lived token for the gitops repo only
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2
+        with:
+          app-id: ${{ secrets.FRONT_DOOR_APP_ID }}
+          private-key: ${{ secrets.FRONT_DOOR_APP_PRIVATE_KEY }}
+          owner: team-charlie-coderco1
+          repositories: golden-path-gitops
+
+      - name: Read the issue and create the service
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ISSUE_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          FAIL_AFTER: ${{ inputs.fail_after == 'none' && '' || inputs.fail_after }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash scripts/front-door-issue.sh
