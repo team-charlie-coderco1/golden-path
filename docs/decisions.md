@@ -276,49 +276,106 @@ The platform uses `kube-prometheus-stack`, deployed and managed through Argo CD.
 
 **Decision**
 
-Use ephemeral storage for Prometheus and Grafana in the demo environment.
+Use encrypted Amazon EBS gp3 persistent volumes for Prometheus and
+Grafana, provisioned dynamically through the AWS EBS CSI driver.
 
-The monitoring stack is configured through `values/monitoring.yaml` in the
-GitOps repository.
+Terraform manages the EBS CSI managed add-on and its dedicated IAM
+role through EKS Pod Identity.
 
-| Component | Storage configuration |
+Helm and Argo CD manage the monitoring StorageClass and persistent
+volume claims through the GitOps repository.
+
+| Component | Configuration |
 |---|---|
-| Prometheus | Kubernetes `emptyDir` with a 2 GiB size limit |
-| Metrics retention | 2 days or 1 GB, whichever is reached first |
-| Grafana | Persistence disabled |
-| Dashboards | Provisioned through labelled ConfigMaps |
-| Alert rules | Provisioned through PrometheusRule resources |
+| EBS CSI driver | AWS-managed EKS add-on |
+| Authentication | EKS Pod Identity |
+| StorageClass | monitoring-gp3 |
+| Volume type | gp3 |
+| Encryption | Enabled |
+| Prometheus storage | 10 GiB |
+| Grafana storage | 5 GiB |
+| Prometheus retention | 2 days or 1 GB |
+| Access mode | ReadWriteOnce |
+| Volume binding | WaitForFirstConsumer |
+| Reclaim policy | Delete |
 
 **Reasoning**
 
-The demo cluster is regularly created and destroyed. Historical metrics
-do not need to survive between sessions. Ephemeral storage avoids orphaned
-monitoring volumes and removes the need for an EBS CSI add-on and its
-associated IAM role for monitoring.
+Prometheus requires storage for historical metrics, while Grafana
+requires storage for its database and configuration.
 
-Argo CD restores dashboards and alert rules from Git during each deployment.
+Persistent volumes allow monitoring data to survive pod restarts,
+rescheduling within the same availability zone and application upgrades.
+
+The Delete reclaim policy supports the platform's teardown requirements
+by allowing dynamically provisioned EBS volumes to be deleted when their
+persistent volume claims are removed.
+
+Dashboards and alert rules remain version-controlled in Git and are
+provisioned through Argo CD.
+
+**Alternatives considered**
+
+- Ephemeral storage using emptyDir. This reduces storage costs but loses
+  monitoring data when pods are replaced.
+- AWS-managed Prometheus and Grafana. These reduce operational overhead
+  but introduce additional managed service costs.
+- EBS volumes with a Retain reclaim policy. These preserve data after
+  claim deletion but require manual cleanup and risk ongoing charges.
 
 **Cost**
 
-No additional EBS volumes are provisioned for monitoring, resulting in
-$0 additional dedicated EBS storage charges. Monitoring consumes existing
-worker node storage and compute capacity.
+The monitoring stack provisions 15 GiB of gp3 storage in eu-west-2.
+
+Using an estimated rate of $0.0928 per GB-month:
+
+| Component | Storage | Estimated monthly cost |
+|---|---|---|
+| Prometheus | 10 GiB | $0.93 |
+| Grafana | 5 GiB | $0.46 |
+| Total | 15 GiB | $1.39 |
+
+The estimate assumes continuous provisioning for a full month using
+baseline gp3 performance.
+
+Actual costs depend on how long the volumes remain provisioned.
+Regular teardown reduces storage costs.
+
+Reference: [AWS EBS pricing](https://aws.amazon.com/ebs/pricing/).
 
 **Trade-offs**
 
-- Historical metrics are lost when the Prometheus pod is replaced.
-- Grafana changes made through the UI may be lost when the pod is replaced.
-- Dashboard and alert changes must be committed to Git to survive teardown.
-- Persistent storage should be reconsidered if long-term metrics retention
-  becomes a requirement.
+- Persistent storage introduces additional AWS costs.
+- EBS volumes are availability-zone specific.
+- The EBS CSI driver requires dedicated IAM permissions.
+- Monitoring history is lost following successful teardown.
+- The storage configuration does not provide backups or high availability.
+
+**Teardown**
+
+Remove monitoring workloads and their persistent volume claims while
+the EKS cluster and EBS CSI driver are still operational.
+
+The Delete reclaim policy allows the CSI driver to remove the underlying
+EBS volumes.
+
+Follow the [teardown guide](teardown.md) and verify that no unused
+volumes remain before completing infrastructure destruction.
 
 **Verification**
 
-After a fresh deployment, confirm that a service dashboard displays live
-metrics and that its alert rules are visible in Grafana.
+After a fresh deployment:
 
-After teardown, run `bash scripts/verify-clean.sh --only volumes` and
-confirm that no unused EBS volumes remain.
+1. Confirm the EBS CSI managed add-on is active.
+2. Confirm both monitoring persistent volume claims are Bound.
+3. Confirm the underlying EBS volumes are encrypted gp3 volumes.
+4. Confirm the service dashboard displays live metrics in Grafana.
+5. Confirm at least one Prometheus alert rule is visible in Grafana.
+
+After teardown, run the following command and confirm that no unused
+EBS volumes remain.
+
+    bash scripts/verify-clean.sh --only volumes
 
 #### Application Monitoring
 
