@@ -272,6 +272,54 @@ The platform uses `kube-prometheus-stack`, deployed and managed through Argo CD.
 - Use a CloudWatch exporter to monitor SQS queue depth and message age.
 - Configure short metrics retention and appropriate resource limits.
 
+#### Monitoring Storage
+
+**Decision**
+
+Use ephemeral storage for Prometheus and Grafana in the demo environment.
+
+The monitoring stack is configured through `values/monitoring.yaml` in the
+GitOps repository.
+
+| Component | Storage configuration |
+|---|---|
+| Prometheus | Kubernetes `emptyDir` with a 2 GiB size limit |
+| Metrics retention | 2 days or 1 GB, whichever is reached first |
+| Grafana | Persistence disabled |
+| Dashboards | Provisioned through labelled ConfigMaps |
+| Alert rules | Provisioned through PrometheusRule resources |
+
+**Reasoning**
+
+The demo cluster is regularly created and destroyed. Historical metrics
+do not need to survive between sessions. Ephemeral storage avoids orphaned
+monitoring volumes and removes the need for an EBS CSI add-on and its
+associated IAM role for monitoring.
+
+Argo CD restores dashboards and alert rules from Git during each deployment.
+
+**Cost**
+
+No additional EBS volumes are provisioned for monitoring, resulting in
+$0 additional dedicated EBS storage charges. Monitoring consumes existing
+worker node storage and compute capacity.
+
+**Trade-offs**
+
+- Historical metrics are lost when the Prometheus pod is replaced.
+- Grafana changes made through the UI may be lost when the pod is replaced.
+- Dashboard and alert changes must be committed to Git to survive teardown.
+- Persistent storage should be reconsidered if long-term metrics retention
+  becomes a requirement.
+
+**Verification**
+
+After a fresh deployment, confirm that a service dashboard displays live
+metrics and that its alert rules are visible in Grafana.
+
+After teardown, run `bash scripts/verify-clean.sh --only volumes` and
+confirm that no unused EBS volumes remain.
+
 #### Application Monitoring
 
 | Metric | HTTP Application | Background Worker |
