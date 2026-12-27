@@ -142,24 +142,60 @@ Both roles log in through GitHub OIDC. The role trust policies accept only this 
 
 ### Automated Kubernetes and Argo CD bootstrap
 
-Following a successful platform Terraform apply, the pipeline automatically:
+Following a successful platform Terraform apply, GitHub Actions starts
+the `linkly-platform-bootstrap` AWS CodeBuild project.
 
-1. Configures kubectl access to the `linkly-platform` EKS cluster.
-2. Waits for Kubernetes nodes to become Ready.
-3. Installs Argo CD using a pinned version.
-4. Retrieves the read-only GitOps deploy key from AWS Systems Manager Parameter Store.
-5. Registers the `golden-path-gitops` repository with Argo CD.
-6. Applies the root Application from `bootstrap/root-app.yaml`.
-7. Verifies platform application synchronisation and health.
+CodeBuild runs inside the existing private VPC subnets and connects to
+the private EKS API endpoint. This preserves the authorised public
+access CIDRs without requiring a self-hosted GitHub runner.
 
-Bootstrap runs only for successful platform deployments. Service-only deployments skip these steps.
+#### Deployment flow
+
+1. GitHub Actions applies the approved Terraform plan.
+2. GitHub Actions starts the CodeBuild project.
+3. CodeBuild configures kubectl using its dedicated IAM role.
+4. Kubernetes worker nodes are checked for readiness.
+5. Argo CD is installed using a pinned version.
+6. The GitOps deploy key is retrieved securely from SSM Parameter Store.
+7. The GitOps repository is registered with Argo CD.
+8. The root Application is applied.
+9. Platform applications are checked for synchronisation and health.
+10. GitHub Actions reports the CodeBuild result.
+
+Service-only Terraform deployments skip the bootstrap process.
+
+The bootstrap implementation is maintained in
+[scripts/bootstrap-argocd.sh](../scripts/bootstrap-argocd.sh).
+
+#### Infrastructure and security
+
+| Component | Configuration |
+|---|---|
+| CodeBuild project | linkly-platform-bootstrap |
+| Network | Existing private VPC subnets |
+| EKS connectivity | Private endpoint over HTTPS |
+| Authentication | Dedicated IAM role and EKS access entry |
+| Kubernetes permissions | AmazonEKSClusterAdminPolicy |
+| GitOps credentials | SSM SecureString |
+| Build timeout | 35 minutes |
+| Log retention | 7 days |
+| Concurrent builds | 1 |
 
 #### Prerequisites
 
-- The GitHub Actions runner must have network access to the EKS API endpoint.
-- The Terraform apply role must have Kubernetes administrator access.
-- The apply role must have `ssm:GetParameter` access to `/golden-path/argocd/gitops-deploy-key`.
+- Apply the independently reviewed OIDC permissions before platform deployment.
+- Private subnets require working DNS and outbound HTTPS connectivity.
+- The GitOps deploy key must exist in SSM Parameter Store.
 - The read-only deploy key must be registered with the GitOps repository.
+
+#### Build logs
+
+The GitHub Actions workflow reports the CodeBuild build ID.
+
+Detailed execution logs are available in CloudWatch under
+`/aws/codebuild/linkly-platform-bootstrap`.
+
+    aws logs tail /aws/codebuild/linkly-platform-bootstrap --region eu-west-2 --since 1h
 
 #### Verification
 
@@ -176,12 +212,12 @@ The platform applications should report `Synced` and `Healthy`. The `services` A
 
 #### Manual fallback
 
-If automatic bootstrapping fails after Terraform has successfully provisioned the platform, identify the failed step in GitHub Actions and continue manually from that point.
+If automatic bootstrapping fails after Terraform has successfully provisioned the platform, identify the failed step in the CodeBuild logs, confirm the build has stopped and continue manually from that point.
 
 1. Authenticate to AWS and configure kubectl access to the cluster.
 2. If installation failed, apply the same Argo CD v3.6.7 installation manifest used by the workflow.
 3. Wait for the Argo CD deployments and application controller to become ready.
-4. If repository registration failed, retrieve the existing read-only deploy key from SSM and create the GitOps repository Secret using the same commands as the workflow.
+4. If repository registration failed, retrieve the existing read-only deploy key from SSM and create the GitOps repository Secret using the commands in the bootstrap script.
 5. From the GitOps repository, apply the root Application using `kubectl apply -n argocd -f bootstrap/root-app.yaml`.
 6. Run the verification commands above and confirm the applications are Synced and Healthy.
 
@@ -193,9 +229,9 @@ Only complete the remaining steps. Record any manual intervention in the deploym
 
 | Symptom | Resolution |
 |---|---|
-| EKS connection timeout | Check runner connectivity and authorised EKS access CIDRs. |
-| Kubernetes access denied | Verify the apply role has cluster access. |
-| SSM AccessDenied | Verify the deploy key parameter and apply role permissions. |
+| EKS connection timeout | Check CodeBuild subnet connectivity, VPC DNS and security group rules. |
+| Kubernetes access denied | Verify the CodeBuild IAM role and EKS access entry. |
+| SSM AccessDenied | Verify the deploy key parameter and CodeBuild role permissions. |
 | GitOps authentication failure | Verify the read-only SSH deploy key and repository URL. |
 | Application OutOfSync or Degraded | Inspect the affected Application and its Kubernetes events. |
 

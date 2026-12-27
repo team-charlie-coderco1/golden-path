@@ -111,6 +111,7 @@ locals {
     "arn:aws:iam::673664038538:role/linkly-platform-cert-manager-role",
     "arn:aws:iam::673664038538:role/linkly-platform-external-dns-role",
     "arn:aws:iam::673664038538:role/linkly-platform-ebs-csi-role",
+    local.codebuild_role_arn,
   ]
 }
 
@@ -122,7 +123,7 @@ resource "aws_iam_role_policy" "destroy_discovery" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat(local.codebuild_discovery, [
       {
         Sid      = "NetworkDiscovery"
         Effect   = "Allow"
@@ -179,7 +180,7 @@ resource "aws_iam_role_policy" "destroy_discovery" {
           }
         }
       }
-    ]
+    ])
   })
 }
 
@@ -191,7 +192,7 @@ resource "aws_iam_role_policy" "destroy_execution" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat(local.codebuild_deletion, [
       {
         Sid    = "NetworkDestruction"
         Effect = "Allow"
@@ -310,6 +311,6 @@ resource "aws_iam_role_policy" "destroy_execution" {
         ]
         Resource = "*"
       }
-    ]
+    ])
   })
 }
