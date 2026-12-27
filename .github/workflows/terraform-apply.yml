@@ -304,46 +304,58 @@ jobs:
 
           project=linkly-platform-bootstrap
 
-          id=$(aws codebuild start-build \
-            --project-name "$project" \
-            --idempotency-token "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            --query build.id \
-            --output text)
-
-          [[ "$id" == "$project:"?* ]]
-
-          echo "CodeBuild run $id" | tee -a "$GITHUB_STEP_SUMMARY"
-
-          trap 'aws codebuild stop-build --id "$id" >/dev/null || echo "::warning::Check build $id"' EXIT
-          trap 'exit 1' INT TERM
-
-          while true; do
-            status=$(aws codebuild batch-get-builds \
-              --ids "$id" \
-              --query 'builds[0].buildStatus' \
+          for attempt in 1 2 3; do
+            id=$(aws codebuild start-build \
+              --project-name "$project" \
+              --idempotency-token "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt" \
+              --query build.id \
               --output text)
 
-            echo "Bootstrap status: $status"
+            [[ "$id" == "$project:"?* ]]
 
-            case "$status" in
-              IN_PROGRESS)
-                sleep 15
-                ;;
-              SUCCEEDED)
-                trap - EXIT
-                echo "Argo CD bootstrap completed successfully" >> "$GITHUB_STEP_SUMMARY"
-                break
-                ;;
-              FAILED|FAULT|STOPPED|TIMED_OUT)
-                trap - EXIT
-                echo "::error::Bootstrap $status. Check /aws/codebuild/$project for $id"
-                exit 1
-                ;;
-              *)
-                echo "::error::Unexpected build status $status"
-                exit 1
-                ;;
-            esac
+            echo "CodeBuild run $id" | tee -a "$GITHUB_STEP_SUMMARY"
+
+            trap 'aws codebuild stop-build --id "$id" >/dev/null || echo "::warning::Check build $id"' EXIT
+            trap 'exit 1' INT TERM
+
+            while true; do
+              status=$(aws codebuild batch-get-builds \
+                --ids "$id" \
+                --query 'builds[0].buildStatus' \
+                --output text)
+
+              echo "Bootstrap status: $status"
+
+              case "$status" in
+                IN_PROGRESS)
+                  sleep 15
+                  ;;
+                SUCCEEDED)
+                  trap - EXIT
+                  echo "Argo CD bootstrap completed successfully" >> "$GITHUB_STEP_SUMMARY"
+                  break 2
+                  ;;
+                FAILED|FAULT|STOPPED|TIMED_OUT)
+                  trap - EXIT
+                  if [[ "$status" == FAILED && "$attempt" -lt 3 ]]; then
+                    code=$(aws codebuild batch-get-builds --ids "$id" \
+                      --query "builds[0].phases[?phaseType=='QUEUED' && phaseStatus=='CLIENT_ERROR'].contexts[].statusCode" \
+                      --output text)
+                    if [[ "$code" == UNAUTHORIZED_OPERATION_DELETE_NETWORK_INTERFACE ]]; then
+                      echo "::warning::CodeBuild ENI permission check failed. Retrying in $((attempt * 30))s"
+                      sleep "$((attempt * 30))"
+                      break
+                    fi
+                  fi
+                  echo "::error::Bootstrap $status. Check /aws/codebuild/$project for $id"
+                  exit 1
+                  ;;
+                *)
+                  echo "::error::Unexpected build status $status"
+                  exit 1
+                  ;;
+              esac
+            done
           done
 
       - name: Clean up
