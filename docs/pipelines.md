@@ -10,7 +10,8 @@ AWS authentication uses GitHub OpenID Connect (OIDC) and short-lived credentials
 
 | Workflow | Trigger | AWS role | GitHub environment |
 |---|---|---|---|
-| Terraform Validation | Pull request into `develop` or `main`, reusable call | `team-charlie-terraform-plan` | None |
+| Terraform Validation | Standard pull requests into `develop` or `main`, reusable calls | `team-charlie-terraform-plan` | None |
+| Dependabot Validation | Eligible GitHub Actions dependency updates into `develop` | None | None |
 | Terraform Apply | Relevant changes pushed to `main`, reusable call | `team-charlie-terraform-apply` | None |
 | Terraform Destroy | Manual dispatch from `main` | `team-charlie-terraform-destroy-plan` and `team-charlie-terraform-destroy` | `destroy-platform` for execution |
 | Terraform Services | Service infrastructure changes | Terraform plan or apply role | None |
@@ -54,15 +55,81 @@ Terraform Destroy, image promotion and GitHub App testing require manual invocat
 
 **GitHub environment:** None
 
-Checks Terraform configuration and generates a plan for review before infrastructure changes are applied.
+Standard pull requests validate Terraform configuration and generate a plan for review before infrastructure changes are applied. Dependabot pull requests follow the separate validation process documented below.
 
 - Checks Terraform formatting and configuration validity.
 - Validates the example service configuration during platform validation.
 - Authenticates to AWS using OIDC.
 - Generates and publishes a sanitised plan summary.
-- Stores the encrypted Terraform plan for the apply workflow.
+- Stores the encrypted Terraform plan for the apply workflow when targeting `main`.
 
 **When it fails:** Check the first failed step for formatting errors, invalid configuration, missing variables, provider checksum mismatches or AWS authentication failures. Confirm the required secrets are available to the workflow. Correct the problem and push an updated commit for validation.
+
+#### Dependabot validation
+
+Dependabot checks for GitHub Actions version updates weekly using
+[dependabot.yml](../.github/dependabot.yml).
+
+Version update pull requests target `develop` and follow the standard
+promotion process to `main`.
+
+Eligible Dependabot pull requests use a separate validation job with
+read-only repository permissions.
+
+| Validation step | Dependabot PR | Standard PR |
+|---|---|---|
+| Terraform formatting | Yes | Yes |
+| Terraform initialisation without backend | Yes | Yes |
+| Terraform validation | Yes | Yes |
+| Example service validation | Yes | Yes, during platform validation |
+| Actionlint | Yes | No |
+| AWS OIDC authentication | No | Yes |
+| Remote Terraform backend access | No | Yes |
+| Terraform plan | No | Yes |
+| Publish plan summary | No | Yes |
+| Encrypted plan artifact | No | When targeting `main` |
+
+**Security controls**
+
+- Identify Dependabot using the pull request author.
+- Accept updates from the same repository targeting `develop`.
+- Restrict eligible changes to YAML files under `.github/workflows/`.
+- Grant read-only repository access.
+- Exclude Dependabot from AWS authentication and Terraform planning.
+- Keep Terraform secrets out of the dependency validation job.
+
+**Review and promotion**
+
+1. Review the dependency release notes and any breaking changes.
+2. Verify that third-party actions remain pinned to full commit SHAs.
+3. Confirm that Dependabot validation passes.
+4. Review and merge the dependency update into `develop`.
+5. Promote `develop` to `main` through the standard pull request process.
+6. Review the Terraform plan and obtain the required approval before merging.
+
+Dependabot security updates may target the default branch directly.
+These updates must be reviewed promptly and routed through `develop`
+before promotion to `main`.
+
+**Required status check**
+
+The `Terraform Validate and Plan` check evaluates the results of the
+appropriate validation jobs.
+
+- Dependabot pull requests require successful dependency validation,
+  with Terraform planning and publication skipped.
+- Standard pull requests require successful Terraform planning and
+  plan publication, with dependency validation skipped.
+
+Any unexpected combination of results fails the check. Repository
+rulesets must require this check on both `develop` and `main` to
+enforce it before merging.
+
+**When it fails:** Check the target branch, changed file paths,
+Terraform formatting, provider checksums and Actionlint output.
+Investigate compatibility issues with the proposed action version.
+Do not expose AWS credentials or Terraform secrets to resolve
+dependency validation failures.
 
 ### 2. Terraform Apply
 
@@ -125,7 +192,7 @@ Follow the [teardown runbook](teardown.md) before starting the workflow.
 
 **GitHub environment:** None
 
-Manages infrastructure for individual services using the reusable Terraform validation and apply workflows.
+Manages infrastructure for individual services using the reusable Terraform validation and apply workflows. Dependabot pull requests are excluded from service planning.
 
 Service configurations follow this structure:
 
@@ -141,7 +208,7 @@ The detection step identifies the affected service and environment. Each service
 
 **File:** [verify-oidc.yml](../.github/workflows/verify-oidc.yml)
 
-**When it runs:** Pull requests affecting OIDC configuration or this workflow, relevant pushes to `main`, and manual dispatch.
+**When it runs:** Non-Dependabot pull requests affecting OIDC configuration or this workflow, relevant pushes to `main`, and manual dispatch.
 
 **AWS roles:**
 
