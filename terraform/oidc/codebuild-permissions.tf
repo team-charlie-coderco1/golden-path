@@ -4,12 +4,33 @@ locals {
   codebuild_log_arn     = "arn:aws:logs:eu-west-2:673664038538:log-group:/aws/codebuild/linkly-platform-bootstrap"
   codebuild_sg_arn      = "arn:aws:ec2:eu-west-2:673664038538:security-group/*"
 
+  codebuild_teardown_role_arn    = "arn:aws:iam::673664038538:role/linkly-platform-codebuild-teardown"
+  codebuild_teardown_project_arn = "arn:aws:codebuild:eu-west-2:673664038538:project/linkly-platform-teardown"
+  codebuild_teardown_log_arn     = "arn:aws:logs:eu-west-2:673664038538:log-group:/aws/codebuild/linkly-platform-teardown"
+
+  codebuild_project_arns = [
+    local.codebuild_project_arn,
+    local.codebuild_teardown_project_arn
+  ]
+
+  codebuild_role_arns = [
+    local.codebuild_role_arn,
+    local.codebuild_teardown_role_arn
+  ]
+
+  codebuild_log_arns = [
+    local.codebuild_log_arn,
+    "${local.codebuild_log_arn}:*",
+    local.codebuild_teardown_log_arn,
+    "${local.codebuild_teardown_log_arn}:*"
+  ]
+
   codebuild_discovery = [
     {
       Sid      = "CodeBuildDiscovery"
       Effect   = "Allow"
       Action   = "codebuild:BatchGetProjects"
-      Resource = local.codebuild_project_arn
+      Resource = local.codebuild_project_arns
     },
     {
       Sid      = "LogGroupDiscovery"
@@ -24,10 +45,7 @@ locals {
         "logs:ListTagsForResource",
         "logs:ListTagsLogGroup"
       ]
-      Resource = [
-        local.codebuild_log_arn,
-        "${local.codebuild_log_arn}:*"
-      ]
+      Resource = local.codebuild_log_arns
     }
   ]
 
@@ -36,22 +54,19 @@ locals {
       Sid      = "DeleteCodeBuildProject"
       Effect   = "Allow"
       Action   = "codebuild:DeleteProject"
-      Resource = local.codebuild_project_arn
+      Resource = local.codebuild_project_arns
     },
     {
-      Sid    = "DeleteCodeBuildLogs"
-      Effect = "Allow"
-      Action = "logs:DeleteLogGroup"
-      Resource = [
-        local.codebuild_log_arn,
-        "${local.codebuild_log_arn}:*"
-      ]
+      Sid      = "DeleteCodeBuildLogs"
+      Effect   = "Allow"
+      Action   = "logs:DeleteLogGroup"
+      Resource = local.codebuild_log_arns
     },
     {
       Sid      = "DeleteCodeBuildInlinePolicy"
       Effect   = "Allow"
       Action   = "iam:DeleteRolePolicy"
-      Resource = local.codebuild_role_arn
+      Resource = local.codebuild_role_arns
     },
     {
       Sid    = "DeleteCodeBuildSecurityGroup"
@@ -92,6 +107,15 @@ resource "aws_iam_policy" "codebuild_apply" {
       local.codebuild_deletion,
       [
         {
+          Sid    = "ManageTeardownProject"
+          Effect = "Allow"
+          Action = [
+            "codebuild:CreateProject",
+            "codebuild:UpdateProject"
+          ]
+          Resource = local.codebuild_teardown_project_arn
+        },
+        {
           Sid    = "ManageCodeBuildProject"
           Effect = "Allow"
           Action = [
@@ -114,10 +138,7 @@ resource "aws_iam_policy" "codebuild_apply" {
             "logs:TagLogGroup",
             "logs:UntagLogGroup"
           ]
-          Resource = [
-            local.codebuild_log_arn,
-            "${local.codebuild_log_arn}:*"
-          ]
+          Resource = local.codebuild_log_arns
         },
         {
           Sid    = "ManageCodeBuildInlinePolicy"
@@ -126,13 +147,13 @@ resource "aws_iam_policy" "codebuild_apply" {
             "iam:GetRolePolicy",
             "iam:PutRolePolicy"
           ]
-          Resource = local.codebuild_role_arn
+          Resource = local.codebuild_role_arns
         },
         {
           Sid      = "PassCodeBuildRole"
           Effect   = "Allow"
           Action   = "iam:PassRole"
-          Resource = local.codebuild_role_arn
+          Resource = local.codebuild_role_arns
           Condition = {
             StringEquals = {
               "iam:PassedToService" = "codebuild.amazonaws.com"

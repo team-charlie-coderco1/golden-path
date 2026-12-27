@@ -151,6 +151,28 @@ jobs:
                     .change.before.principal_arn == "arn:aws:iam::673664038538:role/linkly-platform-codebuild-bootstrap"
                   ) or
                   (
+                    .address == "aws_codebuild_project.teardown" and
+                    .change.before.name == "linkly-platform-teardown"
+                  ) or
+                  (
+                    .address == "aws_cloudwatch_log_group.codebuild_teardown" and
+                    .change.before.name == "/aws/codebuild/linkly-platform-teardown"
+                  ) or
+                  (
+                    .address == "aws_iam_role.codebuild_teardown" and
+                    .change.before.name == "linkly-platform-codebuild-teardown"
+                  ) or
+                  (
+                    .address == "aws_iam_role_policy.codebuild_teardown" and
+                    .change.before.role == "linkly-platform-codebuild-teardown" and
+                    .change.before.name == "linkly-platform-codebuild-teardown"
+                  ) or
+                  (
+                    .address == "aws_eks_access_entry.codebuild_teardown" and
+                    .change.before.cluster_name == "linkly-platform" and
+                    .change.before.principal_arn == "arn:aws:iam::673664038538:role/linkly-platform-codebuild-teardown"
+                  ) or
+                  (
                     .address == "aws_eks_addon.ebs_csi_driver" and
                     .type == "aws_eks_addon" and
                     .change.before.addon_name == "aws-ebs-csi-driver" and
@@ -170,7 +192,8 @@ jobs:
                     "linkly-platform-cert-manager-role",
                     "linkly-platform-external-dns-role",
                     "linkly-platform-ebs-csi-role",
-                    "linkly-platform-codebuild-bootstrap"
+                    "linkly-platform-codebuild-bootstrap",
+                    "linkly-platform-codebuild-teardown"
                   ))
                 )
               )
@@ -306,6 +329,109 @@ jobs:
 
       - name: Initialise Terraform
         run: terraform init -input=false -reconfigure -lockfile=readonly
+
+      - name: Remove Kubernetes resources through CodeBuild
+        timeout-minutes: 45
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          PROJECT="linkly-platform-teardown"
+          CLUSTER="linkly-platform"
+
+          CURRENT_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+
+          [[ "$CURRENT_SHA" == "$GITHUB_SHA" ]]
+
+          PLAN="$RUNNER_TEMP/destroy-plan/destroy.tfplan"
+
+          CLUSTERS=$(aws eks list-clusters \
+            --region "$AWS_REGION" \
+            --output json)
+
+          PRESENT=$(jq -er --arg cluster "$CLUSTER" '
+            .clusters | if type == "array" and all(.[]; type == "string")
+            then (index($cluster) != null | tostring)
+            else error("Invalid EKS cluster list") end
+          ' <<< "$CLUSTERS")
+
+          if [[ "$PRESENT" == "false" ]]; then
+            echo "EKS cluster absent. Skipping Kubernetes teardown." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          terraform show -json "$PLAN" |
+            jq -e 'any(.resource_changes[]?;
+              .address == "module.eks.aws_eks_cluster.main" and
+              .change.before.name == "linkly-platform" and
+              .change.actions == ["delete"]
+            )' > /dev/null
+
+          echo "Starting Kubernetes teardown"
+
+          BUILD_ID=$(aws codebuild start-build \
+            --project-name "$PROJECT" \
+            --region "$AWS_REGION" \
+            --query 'build.id' \
+            --output text)
+
+          [[ "$BUILD_ID" == "$PROJECT:"* ]]
+
+          echo "CodeBuild teardown ID: $BUILD_ID" >> "$GITHUB_STEP_SUMMARY"
+
+          trap 'aws codebuild stop-build --id "$BUILD_ID" --region "$AWS_REGION" >/dev/null 2>&1 || true' EXIT
+
+          for ATTEMPT in {1..164}; do
+            STATUS=$(aws codebuild batch-get-builds \
+              --ids "$BUILD_ID" \
+              --region "$AWS_REGION" \
+              --query 'builds[0].buildStatus' \
+              --output text)
+
+            echo "Kubernetes teardown attempt $ATTEMPT/164: $STATUS"
+
+            case "$STATUS" in
+              SUCCEEDED)
+                trap - EXIT
+                echo "Kubernetes teardown completed successfully." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+                ;;
+              IN_PROGRESS)
+                sleep 15
+                ;;
+              FAILED|FAULT|STOPPED|TIMED_OUT)
+                trap - EXIT
+                echo "::error::Kubernetes teardown failed. Terraform destruction stopped."
+                exit 1
+                ;;
+              *)
+                echo "::error::Unexpected CodeBuild status: $STATUS"
+                exit 1
+                ;;
+            esac
+          done
+
+          echo "::error::Kubernetes teardown exceeded the timeout"
+          exit 1
+
+      - name: Verify unused EBS volumes
+        run: |
+          set -euo pipefail
+
+          VOLUMES=$(aws ec2 describe-volumes \
+            --region "$AWS_REGION" \
+            --filters Name=status,Values=available \
+            --query 'Volumes[].VolumeId' \
+            --output json)
+
+          if ! jq -e 'type == "array" and length == 0' <<< "$VOLUMES" > /dev/null; then
+            echo "::error::Unused EBS volumes detected. Investigate before continuing."
+            echo "$VOLUMES"
+            exit 1
+          fi
+
+          echo "No unused EBS volumes detected." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Execute approved destruction plan
         env:

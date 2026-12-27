@@ -10,7 +10,8 @@ AWS authentication uses GitHub OpenID Connect (OIDC) and short-lived credentials
 
 | Workflow | Trigger | AWS role | GitHub environment |
 |---|---|---|---|
-| Terraform Validation | Pull request into `develop` or `main`, reusable call | `team-charlie-terraform-plan` | None |
+| Terraform Validation | Standard pull requests into `develop` or `main`, reusable calls | `team-charlie-terraform-plan` | None |
+| Dependabot Validation | Eligible GitHub Actions dependency updates into `develop` | None | None |
 | Terraform Apply | Relevant changes pushed to `main`, reusable call | `team-charlie-terraform-apply` | None |
 | Terraform Destroy | Manual dispatch from `main` | `team-charlie-terraform-destroy-plan` and `team-charlie-terraform-destroy` | `destroy-platform` for execution |
 | Terraform Services | Service infrastructure changes | Terraform plan or apply role | None |
@@ -54,15 +55,40 @@ Terraform Destroy, image promotion and GitHub App testing require manual invocat
 
 **GitHub environment:** None
 
-Checks Terraform configuration and generates a plan for review before infrastructure changes are applied.
+Standard pull requests validate Terraform configuration and generate a plan for review before infrastructure changes are applied. Dependabot pull requests follow the separate validation process documented below.
 
 - Checks Terraform formatting and configuration validity.
 - Validates the example service configuration during platform validation.
 - Authenticates to AWS using OIDC.
 - Generates and publishes a sanitised plan summary.
-- Stores the encrypted Terraform plan for the apply workflow.
+- Stores the encrypted Terraform plan for the apply workflow when targeting `main`.
 
 **When it fails:** Check the first failed step for formatting errors, invalid configuration, missing variables, provider checksum mismatches or AWS authentication failures. Confirm the required secrets are available to the workflow. Correct the problem and push an updated commit for validation.
+
+#### Dependabot validation
+
+**File:** [dependabot-validation.yml](../.github/workflows/dependabot-validation.yml)
+
+Dependabot checks for GitHub Actions version updates weekly and opens
+pull requests against `develop`.
+
+The Terraform validation workflow calls a dedicated reusable workflow
+for Dependabot pull requests.
+
+- Verifies the source repository, target branch and changed files.
+- Runs Terraform formatting and validation with the backend disabled.
+- Validates the example service and GitHub Actions workflows.
+- Requires read-only repository access and no AWS credentials.
+
+Approved dependency updates are promoted through `develop` to `main`,
+where the standard Terraform planning and approval process applies.
+Security updates opened against `main` must also follow this process.
+
+The combined `Terraform Validate and Plan` status check verifies that
+the appropriate validation jobs have succeeded.
+
+**When it fails:** Check the target branch, changed files, Terraform
+validation output and Actionlint diagnostics.
 
 ### 2. Terraform Apply
 
@@ -96,6 +122,7 @@ Platform deployments use `terraform/platform`. Service deployments use the worki
 
 - `team-charlie-terraform-destroy-plan` generates the destruction plan.
 - `team-charlie-terraform-destroy` executes the approved destruction plan.
+- `linkly-platform-codebuild-teardown` performs Kubernetes cleanup through the private EKS endpoint.
 
 **GitHub environment:** `destroy-platform` for execution
 
@@ -105,6 +132,11 @@ Destroys temporary platform infrastructure through a controlled approval process
 - Checks that proposed deletions are within the authorised resource scope.
 - Encrypts and stores the destruction plan.
 - Requires independent environment approval before execution.
+- Starts the private `linkly-platform-teardown` CodeBuild project when EKS exists.
+- Removes Argo CD-managed applications and monitoring storage claims.
+- Verifies Kubernetes resources, AWS load balancers and monitoring volumes have been removed.
+- Checks for unused EBS volumes in `eu-west-2`.
+- Stops destruction if cleanup or verification fails.
 - Applies the saved destruction plan.
 - Checks Terraform state and remaining tagged AWS resources.
 
@@ -141,7 +173,7 @@ The detection step identifies the affected service and environment. Each service
 
 **File:** [verify-oidc.yml](../.github/workflows/verify-oidc.yml)
 
-**When it runs:** Pull requests affecting OIDC configuration or this workflow, relevant pushes to `main`, and manual dispatch.
+**When it runs:** Non-Dependabot pull requests affecting OIDC configuration or this workflow, relevant pushes to `main`, and manual dispatch.
 
 **AWS roles:**
 

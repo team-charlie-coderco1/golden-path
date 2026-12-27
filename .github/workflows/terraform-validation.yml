@@ -36,8 +36,15 @@ on:
 permissions: {}
 
 jobs:
+  dependabot:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dependabot-validation.yml
+
   validate:
-    name: Terraform Validate and Plan
+    name: Generate Terraform Plan
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
 
     permissions:
@@ -352,3 +359,31 @@ jobs:
           } | gh pr comment "$PR_NUMBER" \
             --repo "$GITHUB_REPOSITORY" \
             --body-file -
+
+  required:
+    name: Terraform Validate and Plan
+    if: always()
+    needs: [dependabot, validate, publish-plan]
+    runs-on: ubuntu-latest
+    permissions: {}
+
+    steps:
+      - name: Verify validation results
+        shell: bash
+        env:
+          DEPENDABOT: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+          STATIC_RESULT: ${{ needs.dependabot.result }}
+          PLAN_RESULT: ${{ needs.validate.result }}
+          PUBLISH_RESULT: ${{ needs.publish-plan.result }}
+        run: |
+          set -euo pipefail
+
+          case "$DEPENDABOT:$STATIC_RESULT:$PLAN_RESULT:$PUBLISH_RESULT" in
+            true:success:skipped:skipped|false:skipped:success:success)
+              echo "All required validation checks passed"
+              ;;
+            *)
+              echo "::error::Unexpected validation results"
+              exit 1
+              ;;
+          esac

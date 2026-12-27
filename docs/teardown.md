@@ -28,16 +28,19 @@ Only the `platform` state is destroyed. Never run a destroy in `bootstrap`, `oid
 
 ---
 
-## The order, and why
+## Teardown order
 
-Kubernetes creates load balancers and disks that Terraform doesn't know about. If the cluster is destroyed first, they are left behind, keep billing, and stop the VPC from being deleted. So the order is always:
+Kubernetes provisions load balancers and persistent volumes outside Terraform
+state. These resources must be removed while the cluster and its controllers
+are still available.
 
-1. Check the state of the account (before evidence).
-2. Delete the apps, so Kubernetes removes what it created.
-3. Check that those are gone.
-4. Destroy the platform through the pipeline.
-5. Check that nothing is left (after evidence).
-6. Write it down.
+1. Capture the current infrastructure state.
+2. Generate and review the Terraform destruction plan.
+3. Obtain independent approval.
+4. Remove Kubernetes resources through private AWS CodeBuild.
+5. Verify load balancer and storage cleanup.
+6. Execute the approved Terraform destruction plan.
+7. Verify infrastructure removal and record the results.
 
 ---
 
@@ -60,47 +63,64 @@ Run the check script while the cluster is still running. It should **fail** (exi
 scripts/verify-clean.sh
 ```
 
-Copy the output. You will paste it in the log (Step 6). More about the script: [`verify-clean.md`](verify-clean.md).
+Copy the output. You will paste it in the log (Step 5). More about the script: [`verify-clean.md`](verify-clean.md).
 
 ---
 
-## Step 2: Remove what Kubernetes created
+## Step 2: Understand automated Kubernetes cleanup
 
-This is a manual step because the pipeline can't reach the cluster API. It is listed in `docs/manual-steps.md`, and every command goes in the log.
+The Terraform Destroy workflow starts the `linkly-platform-teardown`
+CodeBuild project after independent approval and saved-plan verification.
 
-1. See what exists:
+CodeBuild runs inside the platform VPC using private subnets and a
+dedicated IAM role. Kubernetes RBAC restricts deletion to the authorised
+Argo CD resources and monitoring volume claims.
 
-   ```bash
-   kubectl get svc -A | grep LoadBalancer
-   kubectl get pvc -A
-   ```
+The teardown project performs the following operations:
 
-2. Delete the root Argo CD app first. Auto-sync would recreate anything you delete by hand. Then delete the ApplicationSets and any apps that are left, so everything Argo installed is removed:
+- Records monitoring EBS volume identifiers.
+- Deletes the Argo CD root Application and remaining services ApplicationSet.
+- Checks that managed Applications have been removed.
+- Removes remaining Grafana and Prometheus persistent volume claims.
+- Waits for Kubernetes load balancer services, PVs and PVCs to disappear.
+- Checks that the platform VPC has no remaining AWS load balancers.
+- Verifies deletion of the recorded monitoring EBS volumes.
 
-   ```bash
-   kubectl get applications,applicationsets -n argocd
-   kubectl delete application root -n argocd
-   kubectl delete applicationset --all -n argocd
-   kubectl delete application --all -n argocd --wait=true --timeout=10m
-   ```
+The workflow stops if Kubernetes cleanup fails or times out.
 
-3. Delete any volume claims that are left:
+If the EKS cluster has already been removed during an earlier destruction
+attempt, the workflow skips CodeBuild and continues with the independent
+unused EBS volume check.
 
-   ```bash
-   kubectl delete pvc --all -A
-   ```
+The unused volume check covers the entire AWS account in `eu-west-2`.
+Unrelated unused volumes must be investigated before continuing.
 
-4. Check that nothing that bills is left. **Do not go on to Step 3 until this passes:**
+### Manual recovery
 
-   ```bash
-   kubectl get svc -A | grep LoadBalancer        # expect nothing
-   kubectl get pvc -A                            # expect "No resources found"
-   scripts/verify-clean.sh --only lb,volumes,eni # expect no [LEFT] lines
-   ```
+Inspect the CodeBuild execution in CloudWatch:
 
-   If a load balancer or disk is still listed, wait a few minutes and check again. If it stays, delete the Kubernetes object that owns it (`kubectl delete svc <name> -n <namespace>`), log the command, and check again.
+`/aws/codebuild/linkly-platform-teardown`
 
-If `kubectl` doesn't work because the cluster is already gone, skip to Step 4 and check for leftovers there.
+If manual intervention is required, connect using an authorised AWS SSO
+session and confirm the Kubernetes context before making changes.
+
+```bash
+aws eks update-kubeconfig --region eu-west-2 --name linkly-platform
+
+kubectl config current-context
+kubectl get applications,applicationsets -n argocd
+kubectl get svc -A
+kubectl get pvc -A
+kubectl get pv
+
+bash scripts/verify-clean.sh --only lb,volumes,eni
+```
+
+Investigate remaining resources and their ownership before removal.
+Record any manual intervention in the teardown log.
+
+Resolve the underlying failure and generate a fresh destruction plan
+through the workflow before retrying.
 
 ---
 
@@ -111,7 +131,7 @@ The destroy runs in the pipeline. Never run it from a laptop.
 1. In GitHub, go to Actions, choose the destroy workflow, and press **Run workflow** on `main`.
 2. Read the plan it posts. It should only list resources from the `platform` state (VPC, cluster, nodes, roles). If it lists anything else, **stop** and ask the team.
 3. A second person approves the run in the `destroy-platform` environment. The environment allows only `main`, and the person who started the run can't approve it.
-4. Wait for it to finish (10 to 20 minutes). Copy the link to the run for the log.
+4. Monitor Kubernetes cleanup and Terraform destruction. Copy the workflow link and CodeBuild execution ID into the teardown log.
 
 If the run fails, read the error and see "If something goes wrong" below. To try again, start a new run. Don't destroy from a laptop.
 
@@ -197,14 +217,15 @@ The script lists volumes with `status=available`, which no node is using. Check 
 
 ## Rebuilding
 
-To bring the platform back, open a promotion PR from `develop` into `main` that changes something under `terraform/platform`. The apply runs from `main` after the merge. Everything in the "Kept" column is already there, so a rebuild only recreates the VPC, cluster and nodes.
+Follow the standard Terraform promotion and apply process to recreate
+the platform.
 
-Argo CD is not reinstalled by the pipeline. After the cluster is up:
+After successful provisioning, the `linkly-platform-bootstrap` CodeBuild
+project installs Argo CD, configures GitOps access and provisions the
+Kubernetes permissions required for automated teardown.
 
-1. Connect: `aws eks update-kubeconfig --name linkly-platform --region eu-west-2 --profile team-charlie`.
-2. Install Argo CD from the pinned chart. The values file and the steps are added to the gitops repo by the Argo CD install ticket (`bootstrap/argocd-values.yaml` and `bootstrap/install.md`). Until that ticket is done, this step is not written down yet, so don't rely on this runbook for a rebuild.
-3. Recreate the `gitops-repo` Secret from the SSM parameter. The commands are in the gitops README, under "How Argo CD reads this repo".
-4. Apply `bootstrap/root-app.yaml`. Argo CD then installs Traefik, cert-manager and monitoring from Git.
+Verify that platform Applications are synchronised and healthy before
+using the environment.
 
 ## Related
 
