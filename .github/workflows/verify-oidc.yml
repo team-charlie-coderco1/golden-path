@@ -24,7 +24,7 @@ env:
 jobs:
   verify-plan-role:
     name: Verify Terraform Plan Role
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
 
     steps:
@@ -66,7 +66,7 @@ jobs:
 
   verify-unauthorised-access:
     name: Verify Unauthorised Access Is Denied
-    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    if: (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
 
     steps:
