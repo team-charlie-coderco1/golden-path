@@ -114,6 +114,29 @@ kubectl create rolebinding "$GROUP-storage" -n monitoring \
   --group="$GROUP" \
   --dry-run=client -o yaml | kubectl apply -f -
 
+echo "Checking Grafana administrator credentials"
+
+secret=grafana-admin-credentials
+existing=$(kubectl get secret "$secret" -n monitoring --ignore-not-found -o name)
+
+if [[ -z "$existing" ]]; then
+  claim=$(kubectl get pvc monitoring-grafana -n monitoring --ignore-not-found -o name)
+  if [[ -n "$claim" ]]; then
+    echo "Grafana storage exists without its Secret. Recover the existing credentials before continuing." >&2
+    exit 1
+  fi
+
+  openssl rand -hex 32 | tr -d '\n' > "$WORK_DIR/grafana-password"
+  test -s "$WORK_DIR/grafana-password"
+  kubectl create secret generic "$secret" -n monitoring \
+    --from-literal=admin-user=admin \
+    --from-file=admin-password="$WORK_DIR/grafana-password"
+fi
+
+kubectl get secret "$secret" -n monitoring -o json |
+  jq -e '(.data["admin-user"] | length) > 0 and (.data["admin-password"] | length) > 0' >/dev/null ||
+  { echo "Grafana credentials are missing or incomplete" >&2; exit 1; }
+
 echo "Configuring GitOps repository"
 
 KEY_FILE="$WORK_DIR/deploy-key"
