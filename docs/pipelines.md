@@ -122,6 +122,7 @@ Platform deployments use `terraform/platform`. Service deployments use the worki
 
 - `team-charlie-terraform-destroy-plan` generates the destruction plan.
 - `team-charlie-terraform-destroy` executes the approved destruction plan.
+- `linkly-platform-codebuild-teardown` performs Kubernetes cleanup through the private EKS endpoint.
 
 **GitHub environment:** `destroy-platform` for execution
 
@@ -131,6 +132,11 @@ Destroys temporary platform infrastructure through a controlled approval process
 - Checks that proposed deletions are within the authorised resource scope.
 - Encrypts and stores the destruction plan.
 - Requires independent environment approval before execution.
+- Starts the private `linkly-platform-teardown` CodeBuild project when EKS exists.
+- Removes Argo CD-managed applications and monitoring storage claims.
+- Verifies Kubernetes resources, AWS load balancers and monitoring volumes have been removed.
+- Checks for unused EBS volumes in `eu-west-2`.
+- Stops destruction if cleanup or verification fails.
 - Applies the saved destruction plan.
 - Checks Terraform state and remaining tagged AWS resources.
 

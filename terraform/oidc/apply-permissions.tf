@@ -189,7 +189,7 @@ resource "aws_iam_role_policy" "apply_provisioning" {
           "iam:TagRole",
           "iam:UntagRole"
         ]
-        Resource = concat(local.platform_role_arns, [local.ebs_csi_role_arn, local.codebuild_role_arn])
+        Resource = concat(local.platform_role_arns, [local.ebs_csi_role_arn], local.codebuild_role_arns)
       },
       {
         Sid    = "ApprovedPolicyAttachments"

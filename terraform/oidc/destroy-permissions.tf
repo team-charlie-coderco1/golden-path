@@ -112,6 +112,7 @@ locals {
     "arn:aws:iam::673664038538:role/linkly-platform-external-dns-role",
     "arn:aws:iam::673664038538:role/linkly-platform-ebs-csi-role",
     local.codebuild_role_arn,
+    local.codebuild_teardown_role_arn,
   ]
 }
 
@@ -193,6 +194,16 @@ resource "aws_iam_role_policy" "destroy_execution" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = concat(local.codebuild_deletion, [
+      {
+        Sid    = "ExecuteKubernetesTeardown"
+        Effect = "Allow"
+        Action = [
+          "codebuild:StartBuild",
+          "codebuild:BatchGetBuilds",
+          "codebuild:StopBuild"
+        ]
+        Resource = local.codebuild_teardown_project_arn
+      },
       {
         Sid    = "NetworkDestruction"
         Effect = "Allow"
