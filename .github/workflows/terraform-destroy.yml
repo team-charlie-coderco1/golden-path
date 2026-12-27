@@ -116,6 +116,41 @@ jobs:
                 (
                   (.module_address // "" | test("^module\\.(vpc|iam|eks|pod_identity|pod_identity_cert_manager|pod_identity_external_dns|pod_identity_ebs_csi)$")) or
                   (
+                    .address == "aws_codebuild_project.bootstrap" and
+                    .change.before.name == "linkly-platform-bootstrap"
+                  ) or
+                  (
+                    .address == "aws_cloudwatch_log_group.codebuild_bootstrap" and
+                    .change.before.name == "/aws/codebuild/linkly-platform-bootstrap"
+                  ) or
+                  (
+                    .address == "aws_security_group.codebuild_bootstrap" and
+                    .change.before.name == "linkly-platform-codebuild-bootstrap"
+                  ) or
+                  (
+                    .address == "aws_vpc_security_group_ingress_rule.codebuild_eks" and
+                    .change.before.tags.Name == "linkly-platform-codebuild-bootstrap" and
+                    .change.before.from_port == 443 and
+                    .change.before.to_port == 443
+                  ) or
+                  (
+                    .address == "aws_iam_role.codebuild_bootstrap" and
+                    .change.before.name == "linkly-platform-codebuild-bootstrap"
+                  ) or
+                  (
+                    .address == "aws_iam_role_policy.codebuild_bootstrap" and
+                    .change.before.role == "linkly-platform-codebuild-bootstrap" and
+                    .change.before.name == "linkly-platform-codebuild-bootstrap"
+                  ) or
+                  (
+                    (.address | IN(
+                      "aws_eks_access_entry.codebuild_bootstrap",
+                      "aws_eks_access_policy_association.codebuild_bootstrap"
+                    )) and
+                    .change.before.cluster_name == "linkly-platform" and
+                    .change.before.principal_arn == "arn:aws:iam::673664038538:role/linkly-platform-codebuild-bootstrap"
+                  ) or
+                  (
                     .address == "aws_eks_addon.ebs_csi_driver" and
                     .type == "aws_eks_addon" and
                     .change.before.addon_name == "aws-ebs-csi-driver" and
@@ -134,7 +169,8 @@ jobs:
                     "linkly-platform-role",
                     "linkly-platform-cert-manager-role",
                     "linkly-platform-external-dns-role",
-                    "linkly-platform-ebs-csi-role"
+                    "linkly-platform-ebs-csi-role",
+                    "linkly-platform-codebuild-bootstrap"
                   ))
                 )
               )
