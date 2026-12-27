@@ -129,7 +129,7 @@ resource "aws_iam_role_policy" "codebuild_bootstrap" {
         Action   = "ec2:DeleteNetworkInterface"
         Resource = "arn:aws:ec2:eu-west-2:673664038538:network-interface/*"
         Condition = {
-          ArnEquals = {
+          ArnEqualsIfExists = {
             "ec2:Subnet" = local.codebuild_subnet_arns
           }
         }
