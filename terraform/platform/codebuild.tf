@@ -96,8 +96,11 @@ locals {
       Sid      = "DeleteNetworkInterfaces"
       Effect   = "Allow"
       Action   = "ec2:DeleteNetworkInterface"
-      Resource = "arn:aws:ec2:eu-west-2:673664038538:network-interface/*"
+      Resource = "*"
       Condition = {
+        StringEquals = {
+          "aws:RequestedRegion" = "eu-west-2"
+        }
         ArnEqualsIfExists = {
           "ec2:Subnet" = local.codebuild_subnet_arns
         }
