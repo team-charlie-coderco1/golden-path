@@ -47,7 +47,7 @@ body:
       label: AWS needs
       description: Recorded on the issue. AWS resources are not created yet (FD-05).
       options:
-        - None
+        - No AWS resources
         - S3 bucket
     validations:
       required: true
