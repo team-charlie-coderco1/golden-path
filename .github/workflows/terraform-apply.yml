@@ -30,6 +30,7 @@ on:
     branches: [main]
     paths:
       - "terraform/platform/**"
+      - "scripts/bootstrap-argocd.sh"
       - "terraform/modules/**"
       - ".github/workflows/terraform-apply.yml"
       - ".github/workflows/terraform-validation.yml"
@@ -295,89 +296,55 @@ jobs:
 
           echo "Terraform apply completed successfully" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Configure EKS access
+      - name: Bootstrap Kubernetes and Argo CD
         if: env.WORKING_DIRECTORY == 'terraform/platform'
-        run: |
-          aws eks update-kubeconfig \
-            --region eu-west-2 \
-            --name linkly-platform
-
-          kubectl get nodes --request-timeout=30s
-          kubectl wait --for=condition=Ready nodes --all --timeout=300s
-
-      - name: Install Argo CD
-        if: env.WORKING_DIRECTORY == 'terraform/platform'
-        run: |
-          kubectl create namespace argocd \
-            --dry-run=client -o yaml | kubectl apply -f -
-
-          kubectl apply -n argocd --server-side \
-            -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/install.yaml
-
-          kubectl wait -n argocd \
-            --for=condition=Available deployment --all \
-            --timeout=300s
-
-          kubectl rollout status \
-            statefulset/argocd-application-controller \
-            -n argocd --timeout=300s
-
-      - name: Configure Argo CD GitOps repository
-        if: env.WORKING_DIRECTORY == 'terraform/platform'
+        timeout-minutes: 45
         run: |
           set -euo pipefail
-          umask 077
 
-          KEY_FILE=$(mktemp)
-          trap 'rm -f "$KEY_FILE"' EXIT
+          project=linkly-platform-bootstrap
 
-          aws ssm get-parameter \
-            --name /golden-path/argocd/gitops-deploy-key \
-            --with-decryption \
-            --region eu-west-2 \
-            --query Parameter.Value \
-            --output text > "$KEY_FILE"
+          id=$(aws codebuild start-build \
+            --project-name "$project" \
+            --idempotency-token "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --query build.id \
+            --output text)
 
-          test -s "$KEY_FILE"
+          [[ "$id" == "$project:"?* ]]
 
-          kubectl create secret generic golden-path-gitops \
-            --namespace argocd \
-            --from-literal=type=git \
-            --from-literal=url=git@github.com:team-charlie-coderco1/golden-path-gitops.git \
-            --from-file=sshPrivateKey="$KEY_FILE" \
-            --dry-run=client -o json |
-            jq '.metadata.labels["argocd.argoproj.io/secret-type"] = "repository"' |
-            kubectl apply --server-side -f -
+          echo "CodeBuild run $id" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Bootstrap GitOps root application
-        if: env.WORKING_DIRECTORY == 'terraform/platform'
-        run: |
-          kubectl apply -n argocd \
-            -f https://raw.githubusercontent.com/team-charlie-coderco1/golden-path-gitops/main/bootstrap/root-app.yaml
+          trap 'aws codebuild stop-build --id "$id" >/dev/null || echo "::warning::Check build $id"' EXIT
+          trap 'exit 1' INT TERM
 
-      - name: Verify Argo CD synchronisation
-        if: env.WORKING_DIRECTORY == 'terraform/platform'
-        run: |
-          kubectl wait -n argocd application/root \
-            --for=jsonpath='{.status.sync.status}'=Synced \
-            --timeout=600s
+          while true; do
+            status=$(aws codebuild batch-get-builds \
+              --ids "$id" \
+              --query 'builds[0].buildStatus' \
+              --output text)
 
-          kubectl get applicationset services -n argocd
+            echo "Bootstrap status: $status"
 
-          for APP in cert-manager external-dns monitoring traefik; do
-            kubectl wait -n argocd "application/$APP" \
-              --for=jsonpath='{.status.sync.status}'=Synced \
-              --timeout=600s
-
-            kubectl wait -n argocd "application/$APP" \
-              --for=jsonpath='{.status.health.status}'=Healthy \
-              --timeout=600s
+            case "$status" in
+              IN_PROGRESS)
+                sleep 15
+                ;;
+              SUCCEEDED)
+                trap - EXIT
+                echo "Argo CD bootstrap completed successfully" >> "$GITHUB_STEP_SUMMARY"
+                break
+                ;;
+              FAILED|FAULT|STOPPED|TIMED_OUT)
+                trap - EXIT
+                echo "::error::Bootstrap $status. Check /aws/codebuild/$project for $id"
+                exit 1
+                ;;
+              *)
+                echo "::error::Unexpected build status $status"
+                exit 1
+                ;;
+            esac
           done
-
-          kubectl get applications -n argocd
-          kubectl get applicationsets -n argocd
-
-          echo "Argo CD bootstrap completed successfully" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up
         if: always()
