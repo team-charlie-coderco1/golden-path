@@ -61,6 +61,59 @@ kubectl rollout status \
   statefulset/argocd-application-controller \
   -n argocd --timeout=300s
 
+echo "Configuring Kubernetes teardown permissions"
+
+GROUP="linkly-platform-teardown"
+
+kubectl create namespace monitoring \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl create clusterrole "$GROUP-read" \
+  --verb=get,list,watch \
+  --resource=services,persistentvolumes,persistentvolumeclaims \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl create clusterrolebinding "$GROUP-read" \
+  --clusterrole="$GROUP-read" \
+  --group="$GROUP" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl create role "$GROUP-read" -n argocd \
+  --verb=get,list,watch \
+  --resource=applications.argoproj.io,applicationsets.argoproj.io \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl create role "$GROUP-root" -n argocd \
+  --verb=delete \
+  --resource=applications.argoproj.io \
+  --resource-name=root \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl create role "$GROUP-services" -n argocd \
+  --verb=delete \
+  --resource=applicationsets.argoproj.io \
+  --resource-name=services \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+for ROLE in "$GROUP-read" "$GROUP-root" "$GROUP-services"; do
+  kubectl create rolebinding "$ROLE" -n argocd \
+    --role="$ROLE" \
+    --group="$GROUP" \
+    --dry-run=client -o yaml | kubectl apply -f -
+done
+
+kubectl create role "$GROUP-storage" -n monitoring \
+  --verb=delete \
+  --resource=persistentvolumeclaims \
+  --resource-name=monitoring-grafana \
+  --resource-name=prometheus-monitoring-kube-prometheus-prometheus-db-prometheus-monitoring-kube-prometheus-prometheus-0 \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl create rolebinding "$GROUP-storage" -n monitoring \
+  --role="$GROUP-storage" \
+  --group="$GROUP" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
 echo "Configuring GitOps repository"
 
 KEY_FILE="$WORK_DIR/deploy-key"
