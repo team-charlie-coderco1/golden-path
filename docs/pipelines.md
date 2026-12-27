@@ -67,69 +67,28 @@ Standard pull requests validate Terraform configuration and generate a plan for 
 
 #### Dependabot validation
 
-Dependabot checks for GitHub Actions version updates weekly using
-[dependabot.yml](../.github/dependabot.yml).
+**File:** [dependabot-validation.yml](../.github/workflows/dependabot-validation.yml)
 
-Version update pull requests target `develop` and follow the standard
-promotion process to `main`.
+Dependabot checks for GitHub Actions version updates weekly and opens
+pull requests against `develop`.
 
-Eligible Dependabot pull requests use a separate validation job with
-read-only repository permissions.
+The Terraform validation workflow calls a dedicated reusable workflow
+for Dependabot pull requests.
 
-| Validation step | Dependabot PR | Standard PR |
-|---|---|---|
-| Terraform formatting | Yes | Yes |
-| Terraform initialisation without backend | Yes | Yes |
-| Terraform validation | Yes | Yes |
-| Example service validation | Yes | Yes, during platform validation |
-| Actionlint | Yes | No |
-| AWS OIDC authentication | No | Yes |
-| Remote Terraform backend access | No | Yes |
-| Terraform plan | No | Yes |
-| Publish plan summary | No | Yes |
-| Encrypted plan artifact | No | When targeting `main` |
+- Verifies the source repository, target branch and changed files.
+- Runs Terraform formatting and validation with the backend disabled.
+- Validates the example service and GitHub Actions workflows.
+- Requires read-only repository access and no AWS credentials.
 
-**Security controls**
+Approved dependency updates are promoted through `develop` to `main`,
+where the standard Terraform planning and approval process applies.
+Security updates opened against `main` must also follow this process.
 
-- Identify Dependabot using the pull request author.
-- Accept updates from the same repository targeting `develop`.
-- Restrict eligible changes to YAML files under `.github/workflows/`.
-- Grant read-only repository access.
-- Exclude Dependabot from AWS authentication and Terraform planning.
-- Keep Terraform secrets out of the dependency validation job.
+The combined `Terraform Validate and Plan` status check verifies that
+the appropriate validation jobs have succeeded.
 
-**Review and promotion**
-
-1. Review the dependency release notes and any breaking changes.
-2. Verify that third-party actions remain pinned to full commit SHAs.
-3. Confirm that Dependabot validation passes.
-4. Review and merge the dependency update into `develop`.
-5. Promote `develop` to `main` through the standard pull request process.
-6. Review the Terraform plan and obtain the required approval before merging.
-
-Dependabot security updates may target the default branch directly.
-These updates must be reviewed promptly and routed through `develop`
-before promotion to `main`.
-
-**Required status check**
-
-The `Terraform Validate and Plan` check evaluates the results of the
-appropriate validation jobs.
-
-- Dependabot pull requests require successful dependency validation,
-  with Terraform planning and publication skipped.
-- Standard pull requests require successful Terraform planning and
-  plan publication, with dependency validation skipped.
-
-Any unexpected combination of results fails the check. Repository
-rulesets must require this check on both `develop` and `main` to
-enforce it before merging.
-
-**When it fails:** Check the target branch, changed file paths,
-Terraform formatting, provider checksums and Actionlint output.
-Investigate compatibility issues with the proposed action version.
-Do not expose AWS credentials or Terraform secrets to resolve
-dependency validation failures.
+**When it fails:** Check the target branch, changed files, Terraform
+validation output and Actionlint diagnostics.
 
 ### 2. Terraform Apply
 
