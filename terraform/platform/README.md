@@ -4,7 +4,7 @@ The shared infrastructure that every Linkly service runs on: the network (VPC), 
 
 **Who applies it:** the pipeline, never a person. A person opens a PR, the pipeline posts the plan, a second person approves, and the pipeline applies on merge.
 
-**Status:** plan works (38 resources to add). Not applied yet. The cluster is applied only through the pipeline, after the teardown script, the verify script, and the budget alert exist.
+**Status:** applied through the pipeline and rebuilt after each teardown.
 
 ---
 
