@@ -192,7 +192,7 @@ Follow the [teardown runbook](teardown.md) before starting the workflow.
 
 **GitHub environment:** None
 
-Manages infrastructure for individual services using the reusable Terraform validation and apply workflows. Dependabot pull requests are excluded from service planning.
+Manages infrastructure for individual services using the reusable Terraform validation and apply workflows.
 
 Service configurations follow this structure:
 
