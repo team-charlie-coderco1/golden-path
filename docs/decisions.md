@@ -456,6 +456,66 @@ Queue-specific metrics provide visibility into background workers beyond standar
 GitOps-based management, controlled retention and appropriate resource limits reduce operational overhead and resource consumption.
 
 ---
+
+## 11. Container Image Signing
+
+**Date:** 28 December 2026
+
+**Status:** Accepted
+
+**Decision**
+
+Adopt keyless container image signing using Sigstore Cosign and
+GitHub Actions OIDC.
+
+Store signatures alongside images in Amazon ECR and require successful
+signature verification before production promotion.
+
+Defer Kubernetes admission enforcement until trusted identities,
+registry access, rollback behaviour and automated platform rebuilds
+have been validated.
+
+**Reasoning**
+
+The platform already uses immutable ECR tags and digest-based image
+promotion. These controls ensure that the same image can be promoted
+between environments without rebuilding it.
+
+However, they do not independently verify the identity responsible
+for signing an image.
+
+The existing production promotion workflow provides a suitable
+integration point for signature verification before changes reach
+the GitOps repository.
+
+Introducing Kubernetes admission enforcement requires additional
+registry access, trusted identity policies and handling of existing
+unsigned workloads. Incorrect policies could block legitimate
+deployments, rollbacks and automated platform rebuilds.
+
+A phased implementation would allow signing and promotion-time
+verification to be validated before introducing cluster-wide
+enforcement.
+
+**Alternatives considered**
+
+- Continue using digest-based promotion without signing.
+- Introduce keyless signing with mandatory verification during promotion.
+- Introduce signing and Kubernetes admission enforcement together.
+
+**Trade-offs**
+
+- Signing and verification can be integrated into the existing workflows.
+- Production promotion will depend on successful signature verification.
+- Promotion-time verification would provide additional assurance
+  without introducing another Kubernetes controller.
+- Deployments outside the approved promotion workflow would require
+  admission enforcement for equivalent protection.
+
+The proposed implementation, estimated effort and rollout risks are
+documented in [supply-chain.md](supply-chain.md).
+
+---
 ---
 ## 1. Developer Self-Service
 
