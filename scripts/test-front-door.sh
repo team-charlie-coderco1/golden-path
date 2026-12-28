@@ -154,14 +154,21 @@ echo "10. FD-05: an S3 request opens one Terraform PR per environment, a plain r
 P0=$(state '.pulls')
 out=$(fdx vault t1 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" TF_BASE=develop 2>&1) || { echo "$out"; fail "run with an S3 request failed"; }
 [ $(( $(state '.pulls') - P0 )) = 3 ] || fail "wanted 3 new PRs (gitops, Terraform dev, Terraform prod)"
+WANT_FILES=4; [ -f terraform/services/_example/.terraform.lock.hcl ] && WANT_FILES=5
 for e in dev prod; do
   [ "$(state ".pull_bases[\"front-door/vault-tf-$e\"]")" = develop ] || fail "the $e Terraform PR does not target develop"
-  [ "$(state "[.files[]|select(startswith(\"front-door/vault-tf-$e:terraform/services/vault/$e/\"))]|length")" = 4 ] || fail "wanted 4 files for $e"
+  [ "$(state "[.files[]|select(startswith(\"front-door/vault-tf-$e:terraform/services/vault/$e/\"))]|length")" = "$WANT_FILES" ] || fail "wanted $WANT_FILES files for $e"
   M=$(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/main.tf\"]" | base64 -d)
   grep -q "namespace       = \"$e\"" <<<"$M" || fail "$e main.tf has the wrong namespace"
   grep -q "service_account = \"vault-$e\"" <<<"$M" || fail "$e main.tf has the wrong service account"
   grep -q "role_name       = \"linkly-svc-vault-$e-role\"" <<<"$M" || fail "$e main.tf has the wrong role name"
   grep -q example <<<"$M" && fail "$e main.tf still says 'example'"
+  if [ -f terraform/services/_example/.terraform.lock.hcl ]; then
+    state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/.terraform.lock.hcl\"]" | grep -q . || fail "$e has no .terraform.lock.hcl copied from the example"
+  fi
+  grep -q 'source *= "../../../modules/service-s3"' <<<"$M" || fail "$e main.tf: service-s3 path is wrong for services/<name>/<env>"
+  grep -q 'source *= "../../../modules/pod-identity"' <<<"$M" || fail "$e main.tf: pod-identity path is wrong for services/<name>/<env>"
+  grep -q '"\.\./\.\./modules/' <<<"$M" && fail "$e main.tf still has a module path one level too short"
   V=$(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/terraform.tfvars\"]" | base64 -d)
   grep -q "bucket_name = \"linkly-svc-vault-$e-673664038538\"" <<<"$V" || fail "$e tfvars has the wrong bucket name"
   grep -q "Service     = \"vault\"" <<<"$V" && grep -q "Environment = \"$e\"" <<<"$V" && grep -q "Team        = \"payments\"" <<<"$V" || fail "$e tfvars has the wrong tags"
@@ -169,7 +176,7 @@ for e in dev prod; do
     diff <(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/$f\"]" | base64 -d) "terraform/services/_example/$f" >/dev/null || fail "$e $f differs from the example"
   done
 done
-ok "vault: 2 Terraform PRs to develop, one folder each, 4 files each, names and tags filled in"
+ok "vault: 2 Terraform PRs to develop, one folder each, the example's files each, names and tags filled in"
 out=$(fdx vault t2 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" 2>&1) || { echo "$out"; fail "re-run failed"; }
 [ $(( $(state '.pulls') - P0 )) = 3 ] || fail "the re-run opened another PR"
 [ "$(grep -c 'skipped (already done)' <<<"$out")" = 5 ] || { echo "$out"; fail "wanted 5 skipped steps"; }
