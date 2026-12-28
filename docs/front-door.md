@@ -16,6 +16,7 @@ Service names: 3 to 30 characters, lowercase letters, numbers and hyphens, start
 | Step | What happens | When it runs |
 |---|---|---|
 | `repo` (FD-03) | Creates `<org>/<service>` from the template repository `golden-path-go-template`. Private. | Only when the repository variable `CREATE_REPO` is `true` |
+| `repo-name` (FD-03) | Replaces the template's own name (`service-template-go`) with the service name in `go.mod`, `.gitignore`, `.dockerignore` and `README.md` of the new repository. A file that no longer has the template's name is left alone | Same switch as `repo` |
 | `branch` | Creates the branch `front-door/<service>` on the gitops repo | Always |
 | `folder` | Adds `services/<service>/dev/values.yaml` and `services/<service>/prod/values.yaml` | Always |
 | `pull-request` | Opens one PR on the gitops repo | Always |
@@ -37,8 +38,21 @@ The Terraform PRs are opened for review. The pipeline posts the plan on each one
 
 - **Strangers are ignored.** Only issues from members, owners and collaborators are read. The issue text is untrusted: it is only read as data, and every value is checked again before use.
 - **No stored AWS keys.** The workflows sign in with OIDC and assume the role `team-charlie-front-door`, which can only update the ledger table. The `AWS_*` values in the logs are short-lived credentials from that sign-in, masked.
-- **Short-lived GitHub tokens.** The GitHub App `team-charlie-front-door` makes a token for each run. The everyday token has only Contents write and Pull requests write. The repository-creating token is only made when `CREATE_REPO` is on, and has only Administration write and Contents read.
+- **Short-lived GitHub tokens.** The GitHub App `team-charlie-front-door` makes a token for each run. The everyday token has only Contents write and Pull requests write. The repository-creating token is only made when `CREATE_REPO` is on, and has only Administration write and Contents write (it creates the repository, then puts the service name in its files).
 - **Everything is reviewed.** The front door opens pull requests. It never merges.
+
+## Secrets (names only, never values)
+
+| Secret | What it is |
+|---|---|
+| `FRONT_DOOR_APP_ID` | The ID of the GitHub App `team-charlie-front-door` |
+| `FRONT_DOOR_APP_PRIVATE_KEY` | The App's private key. It lives only here, and is never printed |
+
+There are no AWS keys: the workflows sign in with OIDC. The App is installed on this account's repositories only, and every token is made fresh for one run. To check that no token is stored in the repo: `grep -rniE 'BEGIN .*PRIVATE KEY|ghp_|ghs_|github_pat_' .` should print nothing.
+
+## What each step reports on the issue
+
+Each step comments its result, how long it took, and its start and finish time (UTC). The last comment gives the pull request link, the two addresses the service will answer at once the pull request is merged and Argo has synced (`https://<service>-dev.linkly-platform.click` and `https://<service>-prod.linkly-platform.click`), and the total run time. There is no dashboard link yet: Grafana is reached with `kubectl port-forward`, not from the internet. When the Terraform step has nothing to do, it says "skipped, no AWS needs".
 
 ## The two switches
 
