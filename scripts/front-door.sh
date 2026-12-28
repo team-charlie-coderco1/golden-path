@@ -351,7 +351,12 @@ tf_main() {  # tf_main <env>  (prints main.tf)
     -e "s|^([[:space:]]*namespace[[:space:]]*=[[:space:]]*)\"example\"|\\1\"$env\"|" \
     -e "s|^([[:space:]]*service_account[[:space:]]*=[[:space:]]*)\"example\"|\\1\"$SERVICE-$env\"|" \
     -e "s|^([[:space:]]*role_name[[:space:]]*=[[:space:]]*)\"linkly-svc-example-role\"|\\1\"linkly-svc-$SERVICE-$env-role\"|" \
+    -e 's|"\.\./\.\./modules/|"../../../modules/|' \
     "$EXAMPLE_DIR/main.tf") || return 1
+  # The example is one folder shallower (services/_example) than <name>/<env>, so its module paths
+  # need one more "../". Stop if any module path is not fixed.
+  grep -q '"\.\./\.\./modules/' <<<"$out" && return 1
+  grep -q '"\.\./\.\./\.\./modules/' <<<"$out" || return 1
   grep -q 'example' <<<"$out" && return 1
   grep -q "namespace[[:space:]]*=[[:space:]]*\"$env\"" <<<"$out" || return 1
   grep -q "service_account[[:space:]]*=[[:space:]]*\"$SERVICE-$env\"" <<<"$out" || return 1
@@ -401,7 +406,10 @@ step_terraform() {  # step_terraform <dev|prod>: one branch, four files and one 
   esac
 
   local name content path
-  for name in main.tf variables.tf versions.tf terraform.tfvars; do
+  # The plan runs "terraform init -lockfile=readonly", so each folder needs the example's lock file.
+  local files="main.tf variables.tf versions.tf terraform.tfvars"
+  [ -f "$EXAMPLE_DIR/.terraform.lock.hcl" ] && files="$files .terraform.lock.hcl"
+  for name in $files; do
     path="$dir/$name"
     api GET "$R/contents/$path?ref=$br"
     case $CODE in
