@@ -68,15 +68,19 @@ jobs:
           private-key: ${{ secrets.FRONT_DOOR_APP_PRIVATE_KEY }}
           owner: team-charlie-coderco1
           repositories: ${{ vars.TERRAFORM_PRS == 'true' && 'golden-path-gitops,golden-path' || 'golden-path-gitops' }}
+          permission-contents: write        # branches and files
+          permission-pull-requests: write   # open the PR
 
       - name: Get a short-lived token that can create a repository from the template
         id: repoapp
         if: vars.CREATE_REPO == 'true'
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2
         with:
-          app-id: ${{ secrets.FD_REPO_APP_ID }}
-          private-key: ${{ secrets.FD_REPO_APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.FRONT_DOOR_APP_ID }}
+          private-key: ${{ secrets.FRONT_DOOR_APP_PRIVATE_KEY }}
           owner: team-charlie-coderco1
+          permission-administration: write   # create the repository
+          permission-contents: read          # read the template
 
       - name: Create the service
         env:
