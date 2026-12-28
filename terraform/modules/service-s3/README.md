@@ -1,10 +1,12 @@
-# modules/service-s3
+modules/service-s3
+==================
 
 Creates a secure S3 bucket and a scoped IAM policy for an individual service.
 
 The module has no state or provider configuration of its own. It is called from a service root under terraform/services/.
 
-## What it creates
+What it creates
+---------------
 
 | Resource | Configuration |
 |---|---|
@@ -13,7 +15,8 @@ The module has no state or provider configuration of its own. It is called from 
 | Encryption | AES256 encryption at rest |
 | IAM policy | Access restricted to the service's own bucket |
 
-## Usage
+Usage
+-----
 
 ```hcl
 module "service_s3" {
@@ -22,13 +25,15 @@ module "service_s3" {
 }
 ```
 
-## Inputs
+Inputs
+------
 
 | Name | Type | Description |
 |---|---|---|
 | bucket_name | string | Globally unique bucket name starting with linkly-svc- |
 
-## Outputs
+Outputs
+-------
 
 | Name | Description |
 |---|---|
@@ -36,7 +41,8 @@ module "service_s3" {
 | bucket_arn | ARN of the S3 bucket |
 | policy_arn | ARN of the scoped IAM policy |
 
-## Security
+Security
+--------
 
 - All public access is blocked.
 - Objects are encrypted at rest using AES256.
@@ -45,7 +51,8 @@ module "service_s3" {
 - Object deletion permissions are not granted.
 - The policy contains no unrestricted actions or resources.
 
-## Tags
+Tags
+----
 
 The four mandatory tags are inherited from the caller's AWS provider default_tags:
 
@@ -56,12 +63,14 @@ The four mandatory tags are inherited from the caller's AWS provider default_tag
 
 No AWS provider block should be added to this module.
 
-## Versions
+Versions
+--------
 
 - Terraform >= 1.15.0
 - AWS provider ~> 6.75.0
 
-## Pod Identity integration
+Pod Identity integration
+------------------------
 
 Pass the scoped policy ARN to the Pod Identity module:
 
@@ -71,17 +80,25 @@ named_policy_arns = {
 }
 ```
 
-## Validation
+Validation
+----------
 
-From the repository root:
+The example service configuration combines the S3 and Pod Identity
+modules, including the service permissions boundary.
+
+Run the following commands from the repository root.
 
 ```bash
 terraform fmt -check -recursive terraform/modules/service-s3
-cd terraform/services/_example
-terraform init
-terraform validate
-terraform plan -var="bucket_name=linkly-svc-example-unique-suffix"
+
+terraform -chdir=terraform/services/_example init -backend=false
+
+terraform -chdir=terraform/services/_example validate
 ```
 
-The example validates the S3 module and Pod Identity integration
-without provisioning resources.
+These checks validate the Terraform configuration without provisioning
+AWS resources.
+
+Review the generated Terraform plan before deploying a service.
+Confirm that the IAM policy is scoped to the intended service and
+the workload role has the required permissions boundary.

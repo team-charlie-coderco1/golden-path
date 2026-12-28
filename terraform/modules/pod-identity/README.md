@@ -1,88 +1,113 @@
-# EKS Pod Identity Module
+EKS Pod Identity
+================
 
-## Overview
+This module creates a dedicated IAM role and associates it with a
+Kubernetes service account.
 
-This Terraform module creates an IAM role and an EKS Pod Identity association for a Kubernetes workload.
+Workloads receive temporary AWS credentials through the EKS Pod Identity
+Agent without storing long-lived AWS credentials in the application.
 
-It allows workloads to access AWS services using temporary credentials without storing long-lived AWS access keys or sharing unnecessary permissions through the worker node IAM role.
+How it works
+------------
 
-## How it works
+1. Terraform creates an IAM role for the workload.
+2. The trust policy restricts access to the specified cluster, namespace
+   and service account.
+3. Terraform attaches the required IAM policies.
+4. Terraform creates the EKS Pod Identity association.
+5. The workload receives temporary credentials through the Pod Identity Agent.
 
-1. Terraform creates a dedicated IAM role for the workload.
-2. The role trust policy allows the EKS Pod Identity service to assume the role.
-3. The trust policy restricts access to the specified EKS cluster, namespace and service account.
-4. Terraform attaches the IAM policies provided to the role.
-5. Terraform creates an EKS Pod Identity association between the IAM role and Kubernetes service account.
-6. The workload receives temporary AWS credentials through the EKS Pod Identity Agent.
+Requirements
+------------
 
-## Requirements
+- Terraform 1.15.0 or later.
+- AWS provider compatible with `~> 6.75.0`.
+- An EKS cluster with the Pod Identity Agent installed.
+- A Kubernetes namespace and service account matching the association.
+- IAM permissions appropriate for the workload.
 
-- An existing EKS cluster.
-- The Amazon EKS Pod Identity Agent add-on installed.
-- A Kubernetes namespace and service account for the workload.
-- An IAM policy granting only the AWS permissions required by the workload.
-- The Terraform AWS provider.
-
-The worker node IAM role must include the permissions required by the Pod Identity Agent. The `AmazonEKSWorkerNodePolicy` managed policy provides the required `eks-auth:AssumeRoleForPodIdentity` permission.
-
-## Module inputs
+Inputs
+------
 
 | Input | Description |
 |---|---|
-| `cluster_name` | Name of the EKS cluster |
-| `cluster_arn` | ARN of the EKS cluster |
+| `cluster_name` | EKS cluster name |
+| `eks_cluster_arn` | Full EKS cluster ARN |
 | `namespace` | Kubernetes namespace |
 | `service_account` | Kubernetes service account |
-| `role_name` | Name of the workload IAM role |
-| `policy_arns` | IAM policy ARNs to attach to the role |
-| `tags` | Resource tags |
+| `role_name` | IAM role name |
+| `permissions_boundary_arn` | Permissions boundary ARN or null for approved platform roles |
+| `policy_arns` | List of managed policy ARNs |
+| `named_policy_arns` | Managed policy ARNs indexed by stable names |
+| `inline_policy_json` | Optional inline IAM policy |
+| `default_tags` | Resource tags applied to the IAM role |
 
-## Example usage
+Permissions boundaries
+----------------------
 
-The following example associates an IAM role with the `aws-node` service account used by the VPC CNI.
+Service IAM roles must start with `linkly-svc-` and use the
+`linkly-service-permissions-boundary` managed policy.
+
+The boundary limits the maximum permissions available to a service.
+The attached IAM policies determine which permissions the service receives
+within that boundary.
+
+Terraform rejects service roles that do not meet these requirements.
+
+The following platform roles are exempt from the service boundary.
+
+- `linkly-platform-role`
+- `linkly-platform-cert-manager-role`
+- `linkly-platform-external-dns-role`
+- `linkly-platform-ebs-csi-role`
+
+These roles have separate permissions for their platform responsibilities.
+
+The boundary and associated deployment guardrails are defined in
+[service-permissions-boundary.tf](../../oidc/service-permissions-boundary.tf).
+
+Service example
+---------------
+
+The following configuration comes from the
+[example service](../../services/_example/main.tf).
 
 ```hcl
-module "vpc_cni_pod_identity" {
+module "service_s3" {
+  source      = "../../modules/service-s3"
+  bucket_name = var.bucket_name
+}
+
+data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
+module "pod_identity" {
   source = "../../modules/pod-identity"
 
-  cluster_name    = module.eks.cluster_name
-  cluster_arn     = module.eks.cluster_arn
-  namespace       = "kube-system"
-  service_account = "aws-node"
-  role_name       = "${module.eks.cluster_name}-vpc-cni-role"
+  cluster_name    = "linkly-platform"
+  eks_cluster_arn = "arn:${data.aws_partition.current.partition}:eks:${var.aws_region}:${data.aws_caller_identity.current.account_id}:cluster/linkly-platform"
+  namespace       = "example"
+  service_account = "example"
+  role_name       = "linkly-svc-example-role"
 
-  policy_arns = [
-    "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"
-  ]
+  permissions_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/linkly-service-permissions-boundary"
 
-  tags = var.tags
+  named_policy_arns = {
+    s3 = module.service_s3.policy_arn
+  }
+
+  default_tags = var.default_tags
 }
 ```
 
-This is an illustrative example. The EKS module must expose the cluster name and ARN, and the VPC CNI association must be integrated into the root Terraform configuration.
+Attaching policies
+------------------
 
-## Security considerations
+Use `policy_arns` when the policy ARNs are already known during planning.
 
-- Use a dedicated IAM role for each workload that requires AWS access.
-- Attach only the permissions required by that workload.
-- Restrict role trust policies to the intended cluster, namespace and service account.
-- Avoid storing long-lived AWS credentials in Kubernetes Secrets.
-- Do not attach workload-specific permissions unnecessarily to the worker node IAM role.
-
-## Verification
-
-After deployment:
-
-1. Confirm the Pod Identity Agent add-on is active.
-2. Confirm the Pod Identity association exists.
-3. Confirm the workload uses the associated Kubernetes service account.
-4. Verify the workload can access the AWS services permitted by its IAM role.
-5. Confirm access to unauthorised AWS resources is denied.
-
-## Policies created in the same Terraform plan
-
-Use named_policy_arns when attaching policies whose ARNs are not
-known until apply.
+Use `named_policy_arns` when another resource creates the policy in
+the same Terraform plan.
 
 ```hcl
 named_policy_arns = {
@@ -90,8 +115,46 @@ named_policy_arns = {
 }
 ```
 
-The map keys must be known during planning. The policy ARN values
-can be resolved during apply.
+The map keys must be known during planning. Terraform can resolve the
+policy ARN during apply.
 
-The existing policy_arns input remains supported for backwards
-compatibility. Do not attach the same policy through both inputs.
+Do not attach the same policy through both inputs.
+
+Use `inline_policy_json` when the workload requires a dedicated inline
+policy.
+
+Outputs
+-------
+
+| Output | Description |
+|---|---|
+| `role_arn` | ARN of the workload IAM role |
+| `association_id` | EKS Pod Identity association ID |
+
+Verification
+------------
+
+Check the Pod Identity Agent and workload associations after deployment.
+
+```bash
+aws eks describe-addon \
+  --cluster-name linkly-platform \
+  --addon-name eks-pod-identity-agent \
+  --region eu-west-2 \
+  --query 'addon.status'
+
+aws eks list-pod-identity-associations \
+  --cluster-name linkly-platform \
+  --region eu-west-2
+```
+
+Confirm that the workload uses the intended Kubernetes service account,
+has access to its own AWS resources and cannot access resources outside
+its permissions.
+
+Related documentation
+---------------------
+
+- [Platform infrastructure](../../platform/README.md)
+- [Service S3 module](../service-s3/README.md)
+- [IAM and OIDC configuration](../../oidc/README.md)

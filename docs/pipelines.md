@@ -35,7 +35,10 @@ The workflows that run depend on the files changed.
 | `terraform/services/<service>/<environment>/**` | Terraform Services detects and applies the affected service configuration |
 | `terraform/oidc/**` | OIDC authentication checks run |
 | `.github/workflows/verify-oidc.yml` | OIDC authentication checks run |
-| Documentation only | No automatic infrastructure deployment |
+| `scripts/bootstrap-argocd.sh` | Terraform Apply runs against the platform |
+| Files under `docs/` only | No automatic infrastructure deployment |
+
+README changes under `terraform/platform/` or `terraform/modules/` also trigger Terraform Apply on merge to `main`.
 
 Multiple workflows can run when a merge contains changes across several paths.
 
@@ -109,6 +112,14 @@ Applies the reviewed Terraform plan associated with the merged pull request.
 - Removes temporary plan files.
 
 Platform deployments use `terraform/platform`. Service deployments use the working directory supplied by Terraform Services.
+
+After a platform apply, GitHub Actions starts `linkly-platform-bootstrap` inside the VPC. The [bootstrap script](../scripts/bootstrap-argocd.sh) connects to the private EKS endpoint, installs Argo CD, configures teardown access and registers the GitOps repository.
+
+It creates Grafana credentials on a fresh installation and preserves existing credentials. If the Grafana claim exists without its Secret, recover the credentials before retrying.
+
+The workflow retries a failed build only when CodeBuild reports `UNAUTHORIZED_OPERATION_DELETE_NETWORK_INTERFACE` as a client error while queued. It waits 30 seconds before the second attempt and 60 seconds before the third.
+
+Check the build phases for queue failures and `/aws/codebuild/linkly-platform-bootstrap` for build logs.
 
 **When it fails:** Check that the corresponding validation run succeeded and its plan artifact is available. Investigate stale plans, checksum mismatches, state locks and missing IAM permissions. If the plan is stale, generate and review a replacement through the normal pipeline.
 
@@ -261,7 +272,15 @@ Processes a service request and creates a pull request in the GitOps repository.
 - Opens or reuses the GitOps pull request.
 - Records completed steps in the ledger.
 
-Repeated requests reuse completed work. An interrupted request can resume from the missing step.
+Both Front Door workflows use the same repository variables.
+
+| Variable | Behaviour |
+|---|---|
+| `CREATE_REPO` | Creates or reuses the service repository when enabled |
+| `TEMPLATE_REPO` | Selects the repository template, defaulting to `service-template-go` |
+| `TERRAFORM_PRS` | Opens separate Terraform pull requests for dev and prod when an S3 bucket is requested and the feature is enabled |
+
+Reruns check existing resources and reuse completed work.
 
 **When it fails:** Check the service name, reserved names, DynamoDB ledger access and GitHub App permissions. Resolve the underlying issue and rerun the request using the same service details. Leave the failure simulation input set to `none` during normal use.
 
