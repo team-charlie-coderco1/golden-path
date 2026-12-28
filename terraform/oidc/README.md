@@ -1,5 +1,4 @@
-GitHub Actions and AWS authentication
-======================================
+# GitHub Actions and AWS authentication
 
 This directory manages the IAM roles and permissions that allow GitHub Actions to access AWS using OpenID Connect (OIDC).
 
@@ -7,8 +6,7 @@ GitHub Actions obtains short-lived AWS credentials for each authorised workflow.
 
 The OIDC configuration is managed separately from the platform. An engineer applies reviewed changes through AWS SSO so that the deployment pipeline cannot grant itself additional permissions through its normal Terraform apply process.
 
-IAM roles
----------
+## IAM roles
 
 | Role | Purpose |
 |---|---|
@@ -20,8 +18,7 @@ IAM roles
 
 The CodeBuild bootstrap and teardown execution roles are managed in [codebuild.tf](../platform/codebuild.tf). These roles are assumed by AWS CodeBuild.
 
-Trust policies
---------------
+## Trust policies
 
 The GitHub OIDC provider uses the audience `sts.amazonaws.com`.
 
@@ -49,33 +46,31 @@ The destroy execution role trusts the protected GitHub environment. The workflow
 
 Keep the repository identity and subject conditions exact. Changes to the organisation, repository or GitHub environment must be checked against the trust policies.
 
-Permissions
------------
+## Permissions
 
-**Terraform plan**
+### Terraform plan
 
 The plan role uses AWS ReadOnlyAccess alongside permissions for Terraform state and lock files.
 
 ReadOnlyAccess is broad and should be reviewed when narrowing the permissions required for planning.
 
-**Terraform apply**
+### Terraform apply
 
 The apply role provisions platform infrastructure, manages approved IAM roles and policies, and starts the CodeBuild bootstrap project.
 
 The permissions required for CodeBuild are defined separately so they can be reviewed alongside changes to the bootstrap and teardown projects.
 
-**Terraform destroy**
+### Terraform destroy
 
 Planning and execution use separate roles. The planning role discovers resources while the execution role has the permissions needed to remove approved platform resources.
 
 The destruction workflow uses CodeBuild to clean up Kubernetes resources before removing the cluster.
 
-**Front Door**
+### Front Door
 
 The Front Door role has permission to update the onboarding ledger in DynamoDB. The ledger records progress and allows interrupted onboarding requests to resume.
 
-Service permissions boundary
-----------------------------
+## Service permissions boundary
 
 Service workload roles must use the `linkly-service-permissions-boundary` managed policy.
 
@@ -87,8 +82,7 @@ The apply role also has guardrails to prevent service roles from being created w
 
 Platform components such as the EBS CSI controller have dedicated permissions for their own responsibilities.
 
-Files
------
+## Files
 
 | File | Purpose |
 |---|---|
@@ -99,8 +93,7 @@ Files
 | [service-permissions-boundary.tf](service-permissions-boundary.tf) | Service workload boundary and apply role guardrails |
 | [front-door.tf](front-door.tf) | Front Door authentication and ledger access |
 
-Terraform state
----------------
+## Terraform state
 
 | Setting | Value |
 |---|---|
@@ -114,8 +107,7 @@ The OIDC state is independent of the platform state and survives platform destru
 
 The deployment roles use state and lock file patterns for platform and service infrastructure. Adding a service does not require a separate state key entry in the OIDC configuration.
 
-Making changes
---------------
+## Making changes
 
 Changes to this directory require independent review before they are applied.
 
@@ -182,8 +174,7 @@ If Terraform reports that the saved plan is stale, generate a new plan and have 
 
 Apply any required OIDC changes before deploying platform changes that depend on the new permissions.
 
-Checking the trust policies
----------------------------
+## Checking the trust policies
 
 The [Verify AWS OIDC workflow](../../.github/workflows/verify-oidc.yml) checks GitHub authentication against the configured AWS roles.
 
@@ -207,8 +198,7 @@ aws iam list-role-policies \
 
 When investigating a permission failure, identify the role that made the request and the AWS action that was denied. Check CloudTrail and the relevant policy before changing permissions.
 
-Outputs
--------
+## Outputs
 
 | Output | Description |
 |---|---|
@@ -219,8 +209,7 @@ Outputs
 | `destroy_role_arn` | Terraform destroy execution role ARN |
 | `service_permissions_boundary_arn` | Service workload permissions boundary ARN |
 
-Security requirements
----------------------
+## Security requirements
 
 - Use AWS SSO for manual administration.
 - Keep long-lived AWS credentials out of GitHub and the repository.
@@ -230,8 +219,7 @@ Security requirements
 - Keep saved Terraform plans and local state files out of Git.
 - Keep the provider lock file under version control.
 
-Related documentation
----------------------
+## Related documentation
 
 - [Platform infrastructure](../platform/README.md)
 - [Deployment pipelines](../../docs/pipelines.md)

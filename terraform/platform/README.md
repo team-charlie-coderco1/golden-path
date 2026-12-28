@@ -1,12 +1,10 @@
-Platform infrastructure
-=======================
+# Platform infrastructure
 
 This directory contains the Terraform configuration for the shared Linkly platform in AWS.
 
 Infrastructure changes are reviewed through pull requests and deployed through GitHub Actions. The platform can be rebuilt and destroyed through the deployment workflows.
 
-Infrastructure
---------------
+## Infrastructure
 
 | Component | Purpose |
 |---|---|
@@ -21,8 +19,7 @@ Infrastructure
 | CodeBuild teardown | Kubernetes resource removal before infrastructure destruction |
 | CloudWatch | Bootstrap and teardown logs |
 
-Configuration
--------------
+## Configuration
 
 | Setting | Value |
 |---|---|
@@ -40,8 +37,7 @@ Configuration
 
 The shared configuration is defined in [terraform.tfvars](terraform.tfvars).
 
-Files
------
+## Files
 
 | File | Purpose |
 |---|---|
@@ -53,8 +49,7 @@ Files
 | [ebs-csi.tf](ebs-csi.tf) | EBS CSI managed add-on and controller permissions |
 | [codebuild.tf](codebuild.tf) | Bootstrap and teardown projects, networking and permissions |
 
-Requirements
-------------
+## Requirements
 
 - Terraform 1.15.0 or later
 - AWS provider compatible with `~> 6.75.0`
@@ -62,8 +57,7 @@ Requirements
 - kubectl for cluster verification
 - Existing Terraform state bucket and GitHub OIDC roles
 
-Remote state
-------------
+## Remote state
 
 Terraform state is stored in S3 with encryption and native S3 state locking enabled.
 
@@ -77,8 +71,7 @@ The state bucket is managed separately by the [bootstrap configuration](../boots
 
 Each Terraform root has its own state.
 
-Resource tagging
-----------------
+## Resource tagging
 
 The AWS provider applies the following default tags.
 
@@ -91,8 +84,7 @@ The AWS provider applies the following default tags.
 
 Keep these values consistent across the Terraform roots. See [TAGGING.md](../../docs/TAGGING.md) for the tagging requirements.
 
-Cluster access
---------------
+## Cluster access
 
 The EKS API has public and private access enabled.
 
@@ -128,8 +120,7 @@ kubectl get namespaces
 
 Your public IP must be authorised and your IAM principal must have the appropriate EKS access entry.
 
-Deployment
-----------
+## Deployment
 
 1. Create a feature branch from `develop`.
 2. Open a pull request into `develop`.
@@ -141,8 +132,7 @@ Deployment
 
 The deployment process is documented in [pipelines.md](../../docs/pipelines.md).
 
-Kubernetes bootstrap
---------------------
+## Kubernetes bootstrap
 
 GitHub-hosted runners use changing public IP addresses, which makes direct access to the restricted EKS API unsuitable for automated deployment.
 
@@ -179,8 +169,7 @@ aws logs tail /aws/codebuild/linkly-platform-bootstrap \
   --follow
 ```
 
-Monitoring storage
-------------------
+## Monitoring storage
 
 The EBS CSI driver is installed as an EKS managed add-on with a dedicated controller IAM role using Pod Identity.
 
@@ -205,8 +194,7 @@ kubectl get pv
 
 The storage decision, costs and trade-offs are documented in [decisions.md](../../docs/decisions.md).
 
-Local validation
-----------------
+## Local validation
 
 Run these commands from the repository root to validate the configuration without connecting to the remote backend.
 
@@ -223,8 +211,7 @@ terraform -chdir=terraform/platform validate
 
 Platform applies and destroys are handled through the reviewed workflows.
 
-Outputs
--------
+## Outputs
 
 | Output | Description |
 |---|---|
@@ -235,8 +222,7 @@ Outputs
 | `public_subnet_ids` | Public subnet IDs |
 | `private_subnet_ids` | Private subnet IDs |
 
-Teardown
---------
+## Teardown
 
 Terraform Destroy is triggered manually from `main` and requires independent approval through the `destroy-platform` environment.
 
@@ -260,8 +246,7 @@ bash scripts/verify-clean.sh
 
 The Terraform state bucket, OIDC infrastructure and other deliberately persistent resources are managed separately.
 
-Related documentation
----------------------
+## Related documentation
 
 - [Platform setup](../../docs/README.md)
 - [GitHub OIDC authentication](../oidc/README.md)

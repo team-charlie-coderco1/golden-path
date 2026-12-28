@@ -1,5 +1,4 @@
-EKS Pod Identity
-================
+# EKS Pod Identity
 
 This module creates a dedicated IAM role and associates it with a
 Kubernetes service account.
@@ -7,8 +6,7 @@ Kubernetes service account.
 Workloads receive temporary AWS credentials through the EKS Pod Identity
 Agent without storing long-lived AWS credentials in the application.
 
-How it works
-------------
+## How it works
 
 1. Terraform creates an IAM role for the workload.
 2. The trust policy restricts access to the specified cluster, namespace
@@ -17,8 +15,7 @@ How it works
 4. Terraform creates the EKS Pod Identity association.
 5. The workload receives temporary credentials through the Pod Identity Agent.
 
-Requirements
-------------
+## Requirements
 
 - Terraform 1.15.0 or later.
 - AWS provider compatible with `~> 6.75.0`.
@@ -26,8 +23,7 @@ Requirements
 - A Kubernetes namespace and service account matching the association.
 - IAM permissions appropriate for the workload.
 
-Inputs
-------
+## Inputs
 
 | Input | Description |
 |---|---|
@@ -42,8 +38,7 @@ Inputs
 | `inline_policy_json` | Optional inline IAM policy |
 | `default_tags` | Resource tags applied to the IAM role |
 
-Permissions boundaries
-----------------------
+## Permissions boundaries
 
 Service IAM roles must start with `linkly-svc-` and use the
 `linkly-service-permissions-boundary` managed policy.
@@ -66,8 +61,7 @@ These roles have separate permissions for their platform responsibilities.
 The boundary and associated deployment guardrails are defined in
 [service-permissions-boundary.tf](../../oidc/service-permissions-boundary.tf).
 
-Service example
----------------
+## Service example
 
 The following configuration comes from the
 [example service](../../services/_example/main.tf).
@@ -101,8 +95,7 @@ module "pod_identity" {
 }
 ```
 
-Attaching policies
-------------------
+## Attaching policies
 
 Use `policy_arns` when the policy ARNs are already known during planning.
 
@@ -123,16 +116,14 @@ Do not attach the same policy through both inputs.
 Use `inline_policy_json` when the workload requires a dedicated inline
 policy.
 
-Outputs
--------
+## Outputs
 
 | Output | Description |
 |---|---|
 | `role_arn` | ARN of the workload IAM role |
 | `association_id` | EKS Pod Identity association ID |
 
-Verification
-------------
+## Verification
 
 Check the Pod Identity Agent and workload associations after deployment.
 
@@ -152,8 +143,7 @@ Confirm that the workload uses the intended Kubernetes service account,
 has access to its own AWS resources and cannot access resources outside
 its permissions.
 
-Related documentation
----------------------
+## Related documentation
 
 - [Platform infrastructure](../../platform/README.md)
 - [Service S3 module](../service-s3/README.md)

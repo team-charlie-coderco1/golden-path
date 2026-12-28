@@ -1,12 +1,10 @@
-modules/ecr
-===========
+# modules/ecr
 
 Creates one ECR repository for one service. Tags can't be overwritten, every push is scanned, images are encrypted, and old images are removed automatically.
 
 This is a **module**. It has no state of its own. A service root (`terraform/services/<name>/`) calls it, so each service gets its own repository and its own state.
 
-What it creates
----------------
+## What it creates
 
 | Resource | Setting | Why |
 |---|---|---|
@@ -15,8 +13,7 @@ What it creates
 | | AES256 encryption | Images are encrypted at rest, with no extra cost |
 | `aws_ecr_lifecycle_policy` | Keep the last N images | Old images are deleted, so storage doesn't grow without limit |
 
-Usage
------
+## Usage
 
 ```hcl
 module "ecr" {
@@ -25,16 +22,14 @@ module "ecr" {
 }
 ```
 
-Inputs
-------
+## Inputs
 
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `repository_name` | `string` | none (required) | Repository name, normally the service name |
 | `max_image_count` | `number` | `10` | How many images to keep. Older ones are deleted |
 
-Outputs
--------
+## Outputs
 
 | Name | Description |
 |---|---|
@@ -42,23 +37,20 @@ Outputs
 | `repository_arn` | The repository ARN, for IAM policies |
 | `repository_name` | The repository name |
 
-Tags
-----
+## Tags
 
 The module sets **no tags itself**. The four standard tags (`Team`, `Service`, `Environment`, `CostCentre`) come from the caller's provider `default_tags`.
 
 For that reason, **never add a `provider "aws"` block to this module.** A module with its own provider block ignores the caller's provider, and the repository ends up with no tags. This happened while building the module and was fixed by removing the block. `versions.tf` only declares which provider and version the module needs.
 
-Versions
---------
+## Versions
 
 - Terraform `>= 1.15.0`
 - AWS provider `~> 6.75.0`
 
 These match the roots and the other modules. Change them together.
 
-Validation
-----------
+## Validation
 
 Run the following commands from the repository root.
 
@@ -79,8 +71,7 @@ After deployment, inspect the repository configuration.
 aws ecr describe-repositories --region eu-west-2
 ```
 
-Rules
------
+## Rules
 
 1. Don't put the repository in `terraform/platform`. Teardown would delete it or fail, because a repository with images can't be removed without `force_delete`.
 2. `force_delete` is left off on purpose, so a repository with images is not removed by accident.

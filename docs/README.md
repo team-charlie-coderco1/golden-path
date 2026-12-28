@@ -1,12 +1,10 @@
-Golden Path
-===========
+# Golden Path
 
 Linkly runs development and production workloads on a shared EKS cluster in London. This repository contains the Terraform infrastructure, GitHub Actions workflows and automation scripts used to manage the platform.
 
 The [GitOps repository](https://github.com/team-charlie-coderco1/golden-path-gitops) contains the shared Helm chart, service configurations and platform applications deployed by Argo CD.
 
-Documentation
--------------
+## Documentation
 
 | Guide | Purpose |
 |---|---|
@@ -20,8 +18,7 @@ Documentation
 | [Verification](verify-clean.md) | Checking for remaining AWS resources |
 | [Teardown log](teardown-log.md) | Previous teardown results and evidence |
 
-Prerequisites
--------------
+## Prerequisites
 
 | Requirement | Details |
 |---|---|
@@ -33,8 +30,7 @@ Prerequisites
 | GitHub CLI | Required for repository and workflow operations |
 | kubectl | Required for cluster verification and troubleshooting |
 
-AWS authentication
-------------------
+## AWS authentication
 
 Engineers authenticate through AWS SSO using short-lived credentials.
 
@@ -51,8 +47,7 @@ Confirm the AWS account is `673664038538` and the assumed role belongs to the Te
 
 GitHub Actions authenticates through OpenID Connect (OIDC). Long-lived AWS access keys are not required.
 
-Repository structure
---------------------
+## Repository structure
 
 | Directory | Purpose |
 |---|---|
@@ -68,8 +63,7 @@ Repository structure
 | `tests/` | Mocked dependencies used for automated testing |
 | `docs/` | Platform documentation and operational runbooks |
 
-Terraform and remote state
---------------------------
+## Terraform and remote state
 
 Terraform state is stored in the encrypted S3 bucket `golden-path-state-673664038538`.
 
@@ -87,8 +81,7 @@ The DynamoDB ledger records service provisioning progress and prevents concurren
 
 The bootstrap, OIDC and persistent roots survive platform teardown.
 
-Initial setup
--------------
+## Initial setup
 
 For a new AWS account, follow the [bootstrap instructions](../terraform/bootstrap/README.md) to create the remote state bucket and configure state storage.
 
@@ -109,8 +102,7 @@ If the remote state already exists, do not overwrite it with local state.
 
 Changes to foundational infrastructure must be reviewed by a second engineer before applying the saved plan. If the state changes after review, generate a fresh plan and have it reviewed again.
 
-Infrastructure deployment
--------------------------
+## Infrastructure deployment
 
 Changes are submitted through pull requests into `develop` and promoted to `main` through a reviewed promotion pull request.
 
@@ -125,8 +117,7 @@ The apply workflow checks the associated pull request, validation run, Terraform
 
 Platform and service infrastructure must be deployed through the pipeline.
 
-GitHub Actions permissions
---------------------------
+## GitHub Actions permissions
 
 | IAM role | Responsibility |
 |---|---|
@@ -142,8 +133,7 @@ The trust configuration is maintained in [terraform/oidc](../terraform/oidc/).
 
 Service workload roles use the `linkly-svc-` naming prefix and the `linkly-service-permissions-boundary` permissions boundary. Individual IAM policies restrict access to the resources belonging to that service.
 
-Service onboarding
-------------------
+## Service onboarding
 
 Developers can request a service through the New Service issue form or the Front Door workflow.
 
@@ -177,8 +167,7 @@ Each service Terraform pull request must contain changes for a single service en
 
 Interrupted requests can be rerun using the same service details. The runner checks existing resources and recorded progress before creating anything.
 
-Kubernetes and Argo CD bootstrap
---------------------------------
+## Kubernetes and Argo CD bootstrap
 
 Following a successful platform Terraform apply, GitHub Actions starts the `linkly-platform-bootstrap` CodeBuild project.
 
@@ -200,7 +189,7 @@ Service-only Terraform deployments skip Kubernetes bootstrap.
 
 The implementation is maintained in [bootstrap-argocd.sh](../scripts/bootstrap-argocd.sh).
 
-**CodeBuild configuration**
+### CodeBuild configuration
 
 | Setting | Value |
 |---|---|
@@ -214,7 +203,7 @@ The implementation is maintained in [bootstrap-argocd.sh](../scripts/bootstrap-a
 | Log retention | 7 days |
 | Concurrent builds | 1 |
 
-**IAM propagation**
+### IAM propagation
 
 IAM policy updates can take time to become effective.
 
@@ -224,7 +213,7 @@ A maximum of three attempts is permitted. Unrelated failures stop the workflow i
 
 Only the CodeBuild execution is retried.
 
-**Grafana credentials**
+### Grafana credentials
 
 The bootstrap script creates the `grafana-admin-credentials` Secret in the `monitoring` namespace before deploying the root Application.
 
@@ -232,14 +221,14 @@ Existing credentials are preserved during subsequent deployments.
 
 If the Grafana persistent volume claim exists but its credentials are missing, bootstrap stops to prevent a mismatch with the existing Grafana database.
 
-**Prerequisites**
+### Prerequisites
 
 - The required OIDC permissions must be deployed.
 - Private subnets must have working DNS and outbound HTTPS connectivity.
 - The GitOps deploy key must exist in SSM Parameter Store at `/golden-path/argocd/gitops-deploy-key`.
 - The read-only deploy key must be registered with the GitOps repository.
 
-**Verification**
+### Verification
 
 ```bash
 aws eks update-kubeconfig --region eu-west-2 --name linkly-platform
@@ -255,7 +244,7 @@ kubectl get pvc -n monitoring
 
 The platform applications should report `Synced` and `Healthy`. The `services` ApplicationSet should be present and both monitoring persistent volume claims should be Bound.
 
-**Build logs**
+### Build logs
 
 The GitHub Actions workflow reports the CodeBuild execution ID.
 
@@ -267,7 +256,7 @@ aws logs tail /aws/codebuild/linkly-platform-bootstrap \
 
 If CodeBuild fails before the build container starts, inspect the build phases using `aws codebuild batch-get-builds`.
 
-**Manual recovery**
+### Manual recovery
 
 If bootstrap fails after Terraform has successfully provisioned the platform, confirm the CodeBuild execution has stopped and identify the failed step.
 
@@ -283,8 +272,7 @@ Complete only the remaining steps and record any manual intervention.
 
 Do not install Argo CD through Helm over the existing manifest-based installation. The two installation methods can conflict.
 
-Monitoring and storage
-----------------------
+## Monitoring and storage
 
 Prometheus and Grafana are deployed through Argo CD using the kube-prometheus-stack Helm chart.
 
@@ -306,8 +294,7 @@ Service dashboards and alert rules are provisioned through the shared Helm chart
 
 See [Architecture decisions](decisions.md) for the storage decision, cost and trade-offs.
 
-Teardown and verification
--------------------------
+## Teardown and verification
 
 Platform teardown is performed through the Terraform Destroy workflow.
 
@@ -333,7 +320,7 @@ Record the results in the [teardown log](teardown-log.md).
 
 If destruction fails partway through and Terraform state changes, generate a fresh destruction plan and obtain approval again before continuing.
 
-**Resources retained after teardown**
+### Resources retained after teardown
 
 | Resource | Reason |
 |---|---|
@@ -345,8 +332,7 @@ If destruction fails partway through and Terraform state changes, generate a fre
 | GitOps deploy key | Allows repository registration during rebuilds |
 | Service infrastructure and ECR repositories | Managed separately from platform infrastructure |
 
-Configuration and credentials
------------------------------
+## Configuration and credentials
 
 | Configuration | Purpose |
 |---|---|
@@ -363,8 +349,7 @@ Never commit AWS credentials, private keys, authentication tokens, Terraform pla
 
 Commit `.terraform.lock.hcl` files to maintain consistent provider versions.
 
-Troubleshooting
----------------
+## Troubleshooting
 
 | Symptom | Resolution |
 |---|---|
@@ -380,8 +365,7 @@ Troubleshooting
 | Application OutOfSync or Degraded | Inspect the Application conditions and Kubernetes events |
 | Resources remain after teardown | Review the destruction logs and run the verification script |
 
-Documentation verification
---------------------------
+## Documentation verification
 
 - [ ] A second engineer has followed this guide from a clean start.
 - [ ] The documented steps have been independently verified against the implementation.

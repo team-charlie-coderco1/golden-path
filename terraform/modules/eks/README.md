@@ -1,13 +1,10 @@
-EKS Module
-==========
+# EKS Module
 
-Overview
---------
+## Overview
 
 Provisions an AWS EKS cluster and managed node group for running containerised workloads.
 
-Resources
----------
+## Resources
 
 - EKS cluster
 - Managed node group
@@ -15,14 +12,12 @@ Resources
 - EKS Pod Identity Agent
 - EKS access entries and cluster administrator policy associations
 
-Requirements
-------------
+## Requirements
 
 - Terraform >= 1.15.0
 - AWS provider `~> 6.75.0`
 
-Inputs
-------
+## Inputs
 
 - `cluster_name` – EKS cluster name.
 - `cluster_role_arn` – Cluster IAM role ARN.
@@ -37,8 +32,7 @@ Inputs
 - `default_tags` – Standard resource tags.
 - `admin_principal_arns` – IAM principals granted cluster administrator access.
 
-Outputs
--------
+## Outputs
 
 - `eks_cluster_name`
 - `eks_cluster_endpoint`
@@ -47,8 +41,7 @@ Outputs
 - `eks_node_group_name`
 - `eks_node_group_arn`
 
-Cluster access
---------------
+## Cluster access
 
 The cluster has both private and public API endpoints enabled.
 Public access is restricted to the CIDRs supplied by the platform root.

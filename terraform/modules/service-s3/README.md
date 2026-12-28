@@ -1,12 +1,10 @@
-modules/service-s3
-==================
+# modules/service-s3
 
 Creates a secure S3 bucket and a scoped IAM policy for an individual service.
 
 The module has no state or provider configuration of its own. It is called from a service root under terraform/services/.
 
-What it creates
----------------
+## What it creates
 
 | Resource | Configuration |
 |---|---|
@@ -15,8 +13,7 @@ What it creates
 | Encryption | AES256 encryption at rest |
 | IAM policy | Access restricted to the service's own bucket |
 
-Usage
------
+## Usage
 
 ```hcl
 module "service_s3" {
@@ -25,15 +22,13 @@ module "service_s3" {
 }
 ```
 
-Inputs
-------
+## Inputs
 
 | Name | Type | Description |
 |---|---|---|
 | bucket_name | string | Globally unique bucket name starting with linkly-svc- |
 
-Outputs
--------
+## Outputs
 
 | Name | Description |
 |---|---|
@@ -41,8 +36,7 @@ Outputs
 | bucket_arn | ARN of the S3 bucket |
 | policy_arn | ARN of the scoped IAM policy |
 
-Security
---------
+## Security
 
 - All public access is blocked.
 - Objects are encrypted at rest using AES256.
@@ -51,8 +45,7 @@ Security
 - Object deletion permissions are not granted.
 - The policy contains no unrestricted actions or resources.
 
-Tags
-----
+## Tags
 
 The four mandatory tags are inherited from the caller's AWS provider default_tags:
 
@@ -63,14 +56,12 @@ The four mandatory tags are inherited from the caller's AWS provider default_tag
 
 No AWS provider block should be added to this module.
 
-Versions
---------
+## Versions
 
 - Terraform >= 1.15.0
 - AWS provider ~> 6.75.0
 
-Pod Identity integration
-------------------------
+## Pod Identity integration
 
 Pass the scoped policy ARN to the Pod Identity module:
 
@@ -80,8 +71,7 @@ named_policy_arns = {
 }
 ```
 
-Validation
-----------
+## Validation
 
 The example service configuration combines the S3 and Pod Identity
 modules, including the service permissions boundary.

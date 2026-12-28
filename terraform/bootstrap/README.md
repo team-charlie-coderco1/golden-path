@@ -1,5 +1,4 @@
-Terraform bootstrap
-===================
+# Terraform bootstrap
 
 This directory manages the AWS resources required before the deployment
 pipelines can run.
@@ -8,8 +7,7 @@ The Terraform state bucket and project budget must survive platform
 teardown. Changes are applied by an engineer through AWS SSO following
 independent review.
 
-Resources
----------
+## Resources
 
 | Resource | Purpose |
 |---|---|
@@ -24,8 +22,7 @@ Resources
 The state bucket also has Terraform lifecycle protection through
 `prevent_destroy`.
 
-Files
------
+## Files
 
 | File | Purpose |
 |---|---|
@@ -34,8 +31,7 @@ Files
 | [terraform.tfvars.example](terraform.tfvars.example) | Example budget configuration |
 | `.terraform.lock.hcl` | Provider dependency lock file |
 
-Project budget
---------------
+## Project budget
 
 | Setting | Value |
 |---|---|
@@ -60,8 +56,7 @@ The monthly budget resets at the beginning of each calendar month.
 Track total project spending separately if the simulation spans
 multiple months.
 
-Remote state
-------------
+## Remote state
 
 The state bucket is `golden-path-state-673664038538` in `eu-west-2`.
 
@@ -82,8 +77,7 @@ The DynamoDB ledger managed by the
 [persistent configuration](../persistent/main.tf) records service
 onboarding progress and coordinates concurrent requests.
 
-State access
-------------
+## State access
 
 | Role | Responsibility |
 |---|---|
@@ -103,8 +97,7 @@ The policy also prevents deletion of protected state files and their
 previous versions. Lock files are handled separately so Terraform can
 release them after an operation.
 
-Making changes
---------------
+## Making changes
 
 Authenticate with AWS SSO and confirm the account before running Terraform.
 
@@ -170,8 +163,7 @@ terraform plan
 
 The final plan should show no outstanding changes.
 
-Operational rules
------------------
+## Operational rules
 
 - Never delete the state bucket or its previous versions during routine cleanup.
 - Keep local variable files, saved plans and credentials outside Git.
@@ -184,8 +176,7 @@ Operational rules
 The existing AWS account has already been bootstrapped. Do not repeat
 the initial state migration during a normal deployment or rebuild.
 
-Related documentation
----------------------
+## Related documentation
 
 - [GitHub OIDC configuration](../oidc/README.md)
 - [Platform infrastructure](../platform/README.md)
