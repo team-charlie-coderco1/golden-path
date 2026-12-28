@@ -41,7 +41,10 @@ class H(BaseHTTPRequestHandler):
             if r == "generate" and method == "POST":
                 if not S["repos"].get(repo, {}).get("is_template"): return self.send(404, {"message": "Not Found"})
                 if body["name"] in S["repos"]: return self.send(422, {"message": "name already exists"})
-                S["repos"][body["name"]] = {"template": repo, "private": body.get("private")}
+                S["repos"][body["name"]] = {"template": repo, "private": body.get("private"), "polls": 1,
+                    "files": {"go.mod": "module service-template-go\n\ngo 1.27.4\n", ".gitignore": "# binaries\n/service-template-go\n",
+                              ".dockerignore": "/service-template-go\n", "README.md": "# Golden Path Go Service Template\n\ndocker build -t service-template-go:local .\n"},
+                    "shas": {}}
                 return self.send(201, {"name": body["name"]})
             mi = re.match(r"issues/(\d+)(/comments)?$", r)
             if mi:
@@ -57,6 +60,20 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200,{"object":{"sha":S["refs"][k]}}) if k in S["refs"] else self.send(404,{"message":"Not Found"})
             if method=="POST" and r=="git/refs":
                 S["refs"][body["ref"].replace("refs/","",1)] = body["sha"]; return self.send(201,{})
+            if r.startswith("contents/") and S["repos"].get(repo, {}).get("template"):
+                R = S["repos"][repo]; path = r[len("contents/"):]
+                if method == "GET":
+                    if path == "go.mod" and R["polls"] > 0:
+                        R["polls"] -= 1; return self.send(404, {"message": "Not Found"})
+                    if path not in R["files"]: return self.send(404, {"message": "Not Found"})
+                    import base64
+                    return self.send(200, {"sha": R["shas"].setdefault(path, "sha0"), "encoding": "base64",
+                                           "content": base64.encodebytes(R["files"][path].encode()).decode()})
+                if method == "PUT":
+                    import base64
+                    if path not in R["files"] or body.get("sha") != R["shas"].get(path, "sha0"): return self.send(409, {"message": "sha does not match"})
+                    R["files"][path] = base64.b64decode(body["content"]).decode(); R["shas"][path] = "sha" + str(len(S["calls"]))
+                    return self.send(200, {})
             if r.startswith("contents/"):
                 path = r[len("contents/"):]
                 if method=="GET":
@@ -72,7 +89,7 @@ class H(BaseHTTPRequestHandler):
                 S["pulls"].append(x); return self.send(201,x)
             if method=="GET" and r=="_state":
                 return self.send(200,{"pulls":len(S["pulls"]),"pull_heads":[x["head"] for x in S["pulls"]],"pull_bases":{x["head"]:x["base"] for x in S["pulls"]},
-                  "repos":{k:v for k,v in S["repos"].items()},
+                  "repos":{k:{kk:vv for kk,vv in v.items() if kk not in ("shas","polls")} for k,v in S["repos"].items()},
                   "branches":[k for k in S["refs"] if k not in ("heads/main","heads/develop")],"files":[f"{b}:{pp}" for (b,pp) in S["files"] if b not in ("main","develop")],"contents":{f"{b}:{pp}":c for (b,pp),c in S["files"].items() if b not in ("main","develop")},"calls":S["calls"]})
             self.send(404,{"message":"unhandled "+method+" "+p})
     def do_GET(self): self.handle_any("GET")

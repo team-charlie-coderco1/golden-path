@@ -14,7 +14,7 @@ python3 tests/fakes/ghfake.py "$PORT" >"$FAKE_DIR/gh.log" 2>&1 &
 GHPID=$!
 trap 'kill $GHPID 2>/dev/null; rm -rf "$FAKE_DIR"' EXIT
 export PATH="$FAKE_DIR/bin:$PATH" GITHUB_API_URL="http://127.0.0.1:$PORT" GH_TOKEN=fake ISSUE_TOKEN=fake
-export GITHUB_REPOSITORY=o/r GITHUB_STEP_SUMMARY="$FAKE_DIR/summary.md"
+export REPO_POLL_SLEEP=0 GITHUB_REPOSITORY=o/r GITHUB_STEP_SUMMARY="$FAKE_DIR/summary.md"
 for _ in $(seq 20); do curl -s -o /dev/null "$GITHUB_API_URL/" && break; sleep 0.2; done
 
 fail() { echo "   FAIL: $*"; exit 1; }
@@ -100,6 +100,10 @@ ok "hostile name refused, not echoed as a mention"
 issue_try 1 a4; [ "$LAST_RC" = 0 ] || { show_last; fail "valid issue failed"; }
 comments 1 | grep -q "Done. Pull request:" || fail "no final comment"
 ok "valid issue: progress comments and the PR link"
+comments 1 | grep -q "Step \`branch\`.* UTC)" || fail "step comments do not show a start and finish time"
+comments 1 | grep -q "https://orders-dev.linkly-platform.click and https://orders-prod.linkly-platform.click" || fail "the final comment does not give both addresses"
+comments 1 | grep -q "Total run time: [0-9]* s" || fail "the final comment does not give the total time"
+ok "each step shows its start and finish time (UTC); the final comment gives both addresses and the total time"
 
 echo "8. the issue run again is safe, and resumes after a forced failure"
 before=$(comments 1 | grep -c 'skipped (already done)')
@@ -121,12 +125,19 @@ out=$(fdx shop s1 "" CREATE_REPO=1 2>&1) || { echo "$out"; fail "run with CREATE
 grep -q "repo: created repository from the template" <<<"$out" || { echo "$out"; fail "repo step not reported"; }
 [ $(( $(state '.pulls') - P0 )) = 1 ] || fail "wanted exactly 1 new PR"
 ok "shop: repository created from service-template-go (private), then branch, files and 1 PR"
+[ "$(state '.repos.shop.files["go.mod"]')" = "$(printf 'module shop\n\ngo 1.27.4\n')" ] || fail "go.mod does not say 'module shop'"
+state '.repos.shop.files | to_entries[] | .value' | grep -q 'service-template-go' && fail "the template's name is still in the new repository"
+state '.repos.shop.files[".gitignore"]' | grep -q '^/shop$' || fail ".gitignore does not ignore /shop"
+state '.repos.shop.files["README.md"]' | grep -q 'docker build -t shop:local' || fail "README.md does not use the service name"
+ok "shop: the template's name is replaced by the service name in go.mod, .gitignore, .dockerignore and README.md (after a first 404 while GitHub filled the repo in)"
 G=$(state '[.calls[]|select(endswith("/generate"))]|length')
+W=$(state '[.calls[]|select(startswith("PUT ") and contains("/shop/contents/"))]|length')
 out=$(fdx shop s2 "" CREATE_REPO=1 2>&1) || { echo "$out"; fail "re-run failed"; }
 [ "$(state '[.calls[]|select(endswith("/generate"))]|length')" = "$G" ] || fail "the repository was generated a second time"
-[ "$(grep -c 'skipped (already done)' <<<"$out")" = 4 ] || { echo "$out"; fail "wanted 4 skipped steps (repo, branch, folder, pull request)"; }
+[ "$(grep -c 'skipped (already done)' <<<"$out")" = 5 ] || { echo "$out"; fail "wanted 5 skipped steps (repo, repo-name, branch, folder, pull request)"; }
+[ "$(state '[.calls[]|select(startswith("PUT ") and contains("/shop/contents/"))]|length')" = "$W" ] || fail "the re-run wrote to the new repository again"
 [ $(( $(state '.pulls') - P0 )) = 1 ] || fail "the re-run opened another PR"
-ok "re-run: repository not generated again, 4 steps skipped"
+ok "re-run: repository not generated again, no file written again, 5 steps skipped"
 P1=$(state '.pulls')
 out=$(fdx foreign f1 "" CREATE_REPO=1 2>&1) && { echo "$out"; fail "a repository that is not from the template was accepted"; }
 grep -q "not made from the template" <<<"$out" || { echo "$out"; fail "wrong reason given"; }
@@ -199,5 +210,7 @@ P1=$(state '.pulls')
 ISSUE_TOKEN=fake TERRAFORM_PRS=1 ISSUE_NUMBER=11 RUN_ID=i4 FAIL_AFTER= bash scripts/front-door-issue.sh >/dev/null 2>&1 || fail "issue 11 failed"
 [ $(( $(state '.pulls') - P1 )) = 1 ] || fail "issue 11 (no AWS resources) did not open exactly 1 PR"
 ok "issue 11 (No AWS resources): the gitops PR only"
+comments 11 | grep -q "skipped, no AWS needs" || fail "issue 11: the issue does not say the Terraform step was skipped"
+ok "issue 11: the issue says 'skipped, no AWS needs'"
 
 echo "All front door checks passed (against fakes, not real GitHub or DynamoDB)."

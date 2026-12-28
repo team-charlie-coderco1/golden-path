@@ -31,7 +31,7 @@ on:
         required: false
         default: "none"
         type: choice
-        options: ["none", "repo", "branch", "folder", "terraform-dev"]
+        options: ["none", "repo", "repo-name", "branch", "folder", "terraform-dev"]
 
 permissions: {}
 
@@ -80,7 +80,7 @@ jobs:
           private-key: ${{ secrets.FRONT_DOOR_APP_PRIVATE_KEY }}
           owner: team-charlie-coderco1
           permission-administration: write   # create the repository
-          permission-contents: read          # read the template
+          permission-contents: write         # read the template, then put the service name in its files
 
       - name: Create the service
         env:

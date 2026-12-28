@@ -26,7 +26,7 @@
 #
 # Inputs (environment): SERVICE_NAME, TEAM, OWNER, GH_TOKEN
 # Optional: RUN_ID (default: GITHUB_RUN_ID)
-#   FAIL_AFTER=repo|branch|dev-file|folder|terraform-dev   (test hook: stop with an error after that step)
+#   FAIL_AFTER=repo|repo-name|branch|dev-file|folder|terraform-dev   (test hook: stop with an error after that step)
 #   CREATE_REPO=1, TEMPLATE_REPO (default service-template-go), REPO_TOKEN, NEW_REPO_PRIVATE=true|false
 #   TERRAFORM_PRS=1, AWS_NEEDS ("S3 bucket" to ask for a bucket), PLATFORM_REPO (default GITHUB_REPOSITORY),
 #   TF_BASE (default develop), AWS_ACCOUNT_ID
@@ -55,6 +55,10 @@ TEMPLATE_REPO="${TEMPLATE_REPO:-service-template-go}"
 REPO_TOKEN="${REPO_TOKEN:-${GH_TOKEN:-}}"
 NEW_REPO_PRIVATE="${NEW_REPO_PRIVATE:-true}"
 
+# The template's own name appears in a few files. The repo-name step replaces it with the service's name.
+PLACEHOLDER_NAME="${PLACEHOLDER_NAME:-service-template-go}"
+NAME_FILES="${NAME_FILES:-go.mod .gitignore .dockerignore README.md}"
+
 # FD-05: Terraform PRs for the service's AWS needs.
 TERRAFORM_PRS="${TERRAFORM_PRS:-}"
 AWS_NEEDS="${AWS_NEEDS:-}"
@@ -75,6 +79,8 @@ ENVIRONMENTS="dev prod"
 RESERVED="root cert-manager traefik monitoring external-dns argocd default kube-system golden-path golden-path-gitops $TEMPLATE_REPO"
 
 TMP=$(mktemp -d)
+RUN_START=$(date +%s)
+SERVICE_DOMAIN="${SERVICE_DOMAIN:-linkly-platform.click}"
 SUMMARY=()      # lines for the summary table
 HAVE_LEASE=0
 FINAL="failed"
@@ -113,7 +119,8 @@ finish() {
     local extra=""
     [ -n "${REPO_URL:-}" ] && extra="$extra Repository: $REPO_URL."
     for u in "${TF_PR_URLS[@]:-}"; do [ -n "$u" ] && extra="$extra Terraform pull request: $u."; done
-    notify "Done. Pull request: ${PR_URL:-unknown}.$extra"
+    local total=$(( $(date +%s) - RUN_START ))
+    notify "Done. Pull request: ${PR_URL:-unknown}.$extra Once the pull request is merged and Argo has synced, the service will answer at https://$SERVICE-dev.$SERVICE_DOMAIN and https://$SERVICE-prod.$SERVICE_DOMAIN. Total run time: ${total} s."
   elif [ "$FINAL" = "failed" ]; then notify "The run stopped. Fix the cause and run it again: steps that are already done are skipped."
   else notify "Finished: $FINAL"; fi
   rm -rf "$TMP"
@@ -187,7 +194,9 @@ record() {  # record <step> <what happened> <seconds> <reused: 1 if it already e
   fi
   SUMMARY+=("| $step | $result | $led | $secs |")
   say "$step: $result (ledger: $led)"
-  notify "Step \`$step\`: $result (ledger: $led, $secs s)"
+  local fin st
+  fin=$(date -u +%H:%M:%S); st=$(date -u -d "@$(( $(date +%s) - secs ))" +%H:%M:%S)
+  notify "Step \`$step\`: $result (ledger: $led, $secs s, $st to $fin UTC)"
   [ "$FAIL_AFTER" = "$step" ] && die "forced failure after $step (test hook)"
   return 0
 }
@@ -220,6 +229,37 @@ step_repo() {
   esac
   REPO_URL="https://github.com/$GITOPS_OWNER/$SERVICE"
   record repo "$result" $((SECONDS - t)) "$reused"
+}
+
+# FD-03. Put the service's name where the template had its own name. Looks first: a file that no
+# longer has the template's name is left alone, so a re-run changes nothing.
+step_repo_name() {
+  [ "$CREATE_REPO" = 1 ] || return 0
+  local t=$SECONDS f mine="/repos/$GITOPS_OWNER/$SERVICE" changed="" kept="" tries sha text new
+  for f in $NAME_FILES; do
+    tries=0
+    while :; do   # GitHub fills a new repository in a moment after it answers, so wait for the file
+      API_TOKEN="$REPO_TOKEN" api GET "$mine/contents/$f"
+      if [ "$CODE" = 404 ] && [ "$tries" -lt 10 ]; then tries=$((tries + 1)); sleep "${REPO_POLL_SLEEP:-3}"; continue; fi
+      break
+    done
+    case $CODE in
+      200) sha=$(jq -r '.sha' <<<"$RESP"); text=$(jq -r '.content' <<<"$RESP" | base64 -d)
+           if [[ "$text" == *"$PLACEHOLDER_NAME"* ]]; then
+             new="${text//$PLACEHOLDER_NAME/$SERVICE}"
+             API_TOKEN="$REPO_TOKEN" api PUT "$mine/contents/$f" \
+               "$(jq -nc --arg m "Use the service name in $f (front door)" --arg c "$(printf '%s\n' "$new" | base64 -w0)" --arg s "$sha" '{message:$m,content:$c,sha:$s}')"
+             [ "$CODE" = 200 ] || api_fail "updating $f in the new repository"
+             changed="$changed $f"
+           else kept="$kept $f"; fi ;;
+      404) [ "$f" = go.mod ] && die "the new repository has no go.mod, so the template did not arrive"
+           kept="$kept $f" ;;
+      *)   api_fail "reading $f in the new repository" ;;
+    esac
+  done
+  local result reused=0
+  if [ -z "$changed" ]; then result="already named (${kept# })"; reused=1; else result="named the service in${changed}"; fi
+  record repo-name "$result" $((SECONDS - t)) "$reused"
 }
 
 step_branch() {
@@ -402,12 +442,18 @@ Nothing is created in AWS until this reaches main: the apply runs on a push to m
 }
 
 step_repo
+step_repo_name
 step_branch
 step_folder
 step_pull_request
 
-if [ "$TERRAFORM_PRS" = 1 ] && [ "$AWS_NEEDS" = "S3 bucket" ]; then
-  for env in $ENVIRONMENTS; do step_terraform "$env"; done
+if [ "$TERRAFORM_PRS" = 1 ]; then
+  if [ "$AWS_NEEDS" = "S3 bucket" ]; then
+    for env in $ENVIRONMENTS; do step_terraform "$env"; done
+  else
+    say "terraform: skipped, no AWS needs"
+    notify "Step \`terraform\`: skipped, no AWS needs"
+  fi
 fi
 
 FINAL="done"
