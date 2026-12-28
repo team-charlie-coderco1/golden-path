@@ -22,17 +22,19 @@ ok()   { echo "   ok: $*"; }
 state()    { curl -s -H "Authorization: Bearer x" "$GITHUB_API_URL/repos/o/r/_state" | jq -r "$1"; }
 comments() { curl -s -H "Authorization: Bearer x" "$GITHUB_API_URL/repos/o/r/_comments" | jq -r ".\"$1\"[]?"; }
 fd()    { SERVICE_NAME=$1 TEAM=payments OWNER=me RUN_ID=$2 FAIL_AFTER=${3:-} bash scripts/front-door.sh; }
+# Like fd(), plus extra settings:  fdx <name> <run id> <fail after or ""> VAR=value ...
+fdx()   { local s=$1 r=$2 f=${3:-}; shift 3; env SERVICE_NAME="$s" TEAM=payments OWNER=me RUN_ID="$r" FAIL_AFTER="$f" "$@" bash scripts/front-door.sh; }
 issue() { ISSUE_NUMBER=$1 RUN_ID=$2 FAIL_AFTER=${3:-} bash scripts/front-door-issue.sh; }
 # Like issue(), but keeps what it printed and its exit code, to show them when a check fails.
 issue_try() { LAST_OUT=$(issue "$@" 2>&1); LAST_RC=$?; }
 show_last() { echo "   --- exit $LAST_RC, it printed:"; sed 's/^/   | /' <<<"$LAST_OUT"; }
 
 echo "1. a bad or reserved name is refused before anything is created"
-for n in Traefik x a--b orders_1 traefik; do
+for n in Traefik x a--b orders_1 traefik golden-path golden-path-gitops service-template-go; do
   fd "$n" r0 >/dev/null 2>&1 && fail "'$n' was accepted"
 done
 [ "$(state '.pulls')" = 0 ] && [ "$(state '.branches|length')" = 0 ] || fail "something was created"
-ok "5 bad names refused, nothing created"
+ok "8 bad names refused (including the names of existing repositories), nothing created"
 
 echo "2. one request creates a branch, a dev file, a prod file and one pull request"
 out=$(fd orders r1 2>&1) || fail "first run failed"
@@ -44,6 +46,8 @@ for e in dev prod; do
     || fail "services/orders/$e/values.yaml is missing or has the wrong environment"
 done
 ok "branch, dev and prod files (each with its own environment) and 1 PR created"
+[ "$(state '.repos|keys|length')" = 4 ] || fail "a repository was created although CREATE_REPO is off"
+ok "no repository created while CREATE_REPO is off, no Terraform PR while TERRAFORM_PRS is off"
 
 echo "3. the same request again creates nothing, and every step is skipped"
 out=$(fd orders r2 2>&1) || fail "second run failed"
@@ -108,5 +112,92 @@ issue 9 b1 folder >/dev/null 2>&1 && fail "forced failure did not fail"
 issue 9 b2 >/dev/null 2>&1 || fail "resume failed"
 comments 9 | grep -q "Done. Pull request:" || fail "resume did not finish"
 ok "issue 9 (its own service name): failed after folder, then resumed and opened the PR"
+
+echo "9. FD-03: the repository is made from the template, reused on a re-run, and never taken over"
+P0=$(state '.pulls')
+out=$(fdx shop s1 "" CREATE_REPO=1 2>&1) || { echo "$out"; fail "run with CREATE_REPO=1 failed"; }
+[ "$(state '.repos.shop.template')" = "service-template-go" ] || fail "repository 'shop' was not made from the template"
+[ "$(state '.repos.shop.private')" = true ] || fail "the new repository is not private by default"
+grep -q "repo: created repository from the template" <<<"$out" || { echo "$out"; fail "repo step not reported"; }
+[ $(( $(state '.pulls') - P0 )) = 1 ] || fail "wanted exactly 1 new PR"
+ok "shop: repository created from service-template-go (private), then branch, files and 1 PR"
+G=$(state '[.calls[]|select(endswith("/generate"))]|length')
+out=$(fdx shop s2 "" CREATE_REPO=1 2>&1) || { echo "$out"; fail "re-run failed"; }
+[ "$(state '[.calls[]|select(endswith("/generate"))]|length')" = "$G" ] || fail "the repository was generated a second time"
+[ "$(grep -c 'skipped (already done)' <<<"$out")" = 4 ] || { echo "$out"; fail "wanted 4 skipped steps (repo, branch, folder, pull request)"; }
+[ $(( $(state '.pulls') - P0 )) = 1 ] || fail "the re-run opened another PR"
+ok "re-run: repository not generated again, 4 steps skipped"
+P1=$(state '.pulls')
+out=$(fdx foreign f1 "" CREATE_REPO=1 2>&1) && { echo "$out"; fail "a repository that is not from the template was accepted"; }
+grep -q "not made from the template" <<<"$out" || { echo "$out"; fail "wrong reason given"; }
+[ "$(state '.pulls')" = "$P1" ] && [ "$(state '[.pull_heads[]|select(. == "front-door/foreign")]|length')" = 0 ] || fail "something was created for the foreign repository"
+ok "foreign: an existing repository that is not from the template is refused and nothing is created"
+fdx ledgerr l1 repo CREATE_REPO=1 >/dev/null 2>&1 && fail "forced failure after repo did not fail"
+[ "$(state '[.pull_heads[]|select(. == "front-door/ledgerr")]|length')" = 0 ] || fail "PR opened despite the failure"
+out=$(fdx ledgerr l2 "" CREATE_REPO=1 2>&1) || { echo "$out"; fail "resume after repo failed"; }
+[ "$(grep -c 'skipped (already done)' <<<"$out")" = 1 ] || { echo "$out"; fail "wanted only the repo step skipped"; }
+[ "$(state '[.calls[]|select(endswith("/generate"))]|length')" = $((G + 1)) ] || fail "repository generated more than once for ledgerr"
+ok "stopped after the repo step; re-run skipped it and carried on"
+
+echo "10. FD-05: an S3 request opens one Terraform PR per environment, a plain request opens none"
+P0=$(state '.pulls')
+out=$(fdx vault t1 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" TF_BASE=develop 2>&1) || { echo "$out"; fail "run with an S3 request failed"; }
+[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "wanted 3 new PRs (gitops, Terraform dev, Terraform prod)"
+for e in dev prod; do
+  [ "$(state ".pull_bases[\"front-door/vault-tf-$e\"]")" = develop ] || fail "the $e Terraform PR does not target develop"
+  [ "$(state "[.files[]|select(startswith(\"front-door/vault-tf-$e:terraform/services/vault/$e/\"))]|length")" = 4 ] || fail "wanted 4 files for $e"
+  M=$(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/main.tf\"]" | base64 -d)
+  grep -q "namespace       = \"$e\"" <<<"$M" || fail "$e main.tf has the wrong namespace"
+  grep -q "service_account = \"vault-$e\"" <<<"$M" || fail "$e main.tf has the wrong service account"
+  grep -q "role_name       = \"linkly-svc-vault-$e-role\"" <<<"$M" || fail "$e main.tf has the wrong role name"
+  grep -q example <<<"$M" && fail "$e main.tf still says 'example'"
+  V=$(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/terraform.tfvars\"]" | base64 -d)
+  grep -q "bucket_name = \"linkly-svc-vault-$e-673664038538\"" <<<"$V" || fail "$e tfvars has the wrong bucket name"
+  grep -q "Service     = \"vault\"" <<<"$V" && grep -q "Environment = \"$e\"" <<<"$V" && grep -q "Team        = \"payments\"" <<<"$V" || fail "$e tfvars has the wrong tags"
+  for f in variables.tf versions.tf; do
+    diff <(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/$f\"]" | base64 -d) "terraform/services/_example/$f" >/dev/null || fail "$e $f differs from the example"
+  done
+done
+ok "vault: 2 Terraform PRs to develop, one folder each, 4 files each, names and tags filled in"
+out=$(fdx vault t2 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" 2>&1) || { echo "$out"; fail "re-run failed"; }
+[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "the re-run opened another PR"
+[ "$(grep -c 'skipped (already done)' <<<"$out")" = 5 ] || { echo "$out"; fail "wanted 5 skipped steps"; }
+ok "re-run: no new PR, 5 steps skipped"
+P1=$(state '.pulls')
+fdx plain1 p1 "" TERRAFORM_PRS=1 AWS_NEEDS="No AWS resources" >/dev/null 2>&1 || fail "run without an AWS request failed"
+[ $(( $(state '.pulls') - P1 )) = 1 ] || fail "a Terraform PR was opened for a request with no AWS needs"
+fdx plain2 p2 "" AWS_NEEDS="S3 bucket" >/dev/null 2>&1 || fail "run failed"
+[ $(( $(state '.pulls') - P1 )) = 2 ] || fail "a Terraform PR was opened although TERRAFORM_PRS is off"
+ok "no AWS needs, or the switch off: only the gitops PR"
+
+echo "11. FD-05: a failure between the two Terraform PRs resumes without a duplicate"
+P0=$(state '.pulls')
+fdx ledgert t3 terraform-dev TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" >/dev/null 2>&1 && fail "forced failure did not fail"
+[ $(( $(state '.pulls') - P0 )) = 2 ] || fail "wanted the gitops PR and the dev Terraform PR before the failure"
+[ "$(state '[.pull_heads[]|select(. == "front-door/ledgert-tf-prod")]|length')" = 0 ] || fail "the prod PR exists already"
+out=$(fdx ledgert t4 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" 2>&1) || { echo "$out"; fail "resume failed"; }
+[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "wanted exactly 3 PRs after the resume"
+[ "$(grep -c 'skipped (already done)' <<<"$out")" = 4 ] || { echo "$out"; fail "wanted 4 skipped steps (branch, folder, pull request, terraform-dev)"; }
+ok "stopped after the dev Terraform PR; re-run skipped it and opened only the prod PR"
+P1=$(state '.pulls')
+out=$(fdx tfdone d1 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" 2>&1) || { echo "$out"; fail "run failed"; }
+grep -q "already on develop" <<<"$out" || { echo "$out"; fail "an environment already on develop was not left alone"; }
+[ "$(state '[.pull_heads[]|select(. == "front-door/tfdone-tf-dev")]|length')" = 0 ] || fail "a Terraform PR was opened for an environment already on develop"
+ok "tfdone: dev already on develop is left alone, only prod is opened"
+
+echo "12. the issue form drives all of it"
+issue_try 10 i1; [ "$LAST_RC" = 0 ] || { show_last; fail "issue 10 failed"; }
+comments 10 | grep -q "AWS resources are not created yet" || fail "wanted the old note while TERRAFORM_PRS is off"
+ok "issue 10 (S3 bucket) with TERRAFORM_PRS off: told that no AWS resources are created yet"
+P0=$(state '.pulls')
+issue_try 6 i2 >/dev/null 2>&1
+ISSUE_TOKEN=fake TERRAFORM_PRS=1 ISSUE_NUMBER=6 RUN_ID=i3 FAIL_AFTER= bash scripts/front-door-issue.sh >"$FAKE_DIR/o12" 2>&1 || { sed 's/^/   | /' "$FAKE_DIR/o12"; fail "issue 6 with TERRAFORM_PRS on failed"; }
+comments 6 | grep -q "Terraform pull requests for the bucket" || fail "no explanation of the Terraform PRs on the issue"
+comments 6 | grep -q "Terraform pull request: https://" || fail "the Terraform PR links are missing from the issue"
+ok "issue 6 (S3 bucket) with TERRAFORM_PRS on: explained, and the PR links are posted on the issue"
+P1=$(state '.pulls')
+ISSUE_TOKEN=fake TERRAFORM_PRS=1 ISSUE_NUMBER=11 RUN_ID=i4 FAIL_AFTER= bash scripts/front-door-issue.sh >/dev/null 2>&1 || fail "issue 11 failed"
+[ $(( $(state '.pulls') - P1 )) = 1 ] || fail "issue 11 (no AWS resources) did not open exactly 1 PR"
+ok "issue 11 (No AWS resources): the gitops PR only"
 
 echo "All front door checks passed (against fakes, not real GitHub or DynamoDB)."

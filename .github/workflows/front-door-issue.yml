@@ -1,6 +1,13 @@
 # Starts the front door from a "New service" issue.
 # It runs from main only (an issues event always uses the default branch's copy of this file).
 # To resume or repeat a request: Actions, Front door (issue), Run workflow, with the issue number.
+#
+# Two switches, both off until you turn them on (Settings, Secrets and variables, Actions, Variables):
+#   CREATE_REPO=true     FD-03: also create the service's repository from the template.
+#                        Needs the secrets FD_REPO_APP_ID and FD_REPO_APP_PRIVATE_KEY (see docs).
+#   TERRAFORM_PRS=true   FD-05: when the form asks for an S3 bucket, open the Terraform pull requests.
+#                        Needs the front door App to be installed on this repo (contents and pull requests: write).
+# Optional variable TEMPLATE_REPO (default service-template-go).
 name: Front door (issue)
 
 on:
@@ -17,7 +24,7 @@ on:
         required: false
         default: "none"
         type: choice
-        options: ["none", "branch", "folder"]
+        options: ["none", "repo", "branch", "folder", "terraform-dev"]
 
 permissions: {}
 
@@ -50,20 +57,36 @@ jobs:
           aws-region: eu-west-2
           allowed-account-ids: "673664038538"
 
-      - name: Get a short-lived token for the gitops repo only
+      # Only the repositories this run needs. This repo is added only when the Terraform switch is on.
+      - name: Get a short-lived token for the gitops repo (and this repo for Terraform PRs)
         id: app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2
         with:
           app-id: ${{ secrets.FRONT_DOOR_APP_ID }}
           private-key: ${{ secrets.FRONT_DOOR_APP_PRIVATE_KEY }}
           owner: team-charlie-coderco1
-          repositories: golden-path-gitops
+          repositories: ${{ vars.TERRAFORM_PRS == 'true' && 'golden-path-gitops,golden-path' || 'golden-path-gitops' }}
+
+      # A repository does not exist yet when it is created, so this token cannot be limited to named
+      # repositories. Use an App that can do nothing else (Administration: write, Contents: read).
+      - name: Get a short-lived token that can create a repository from the template
+        id: repoapp
+        if: vars.CREATE_REPO == 'true'
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2
+        with:
+          app-id: ${{ secrets.FD_REPO_APP_ID }}
+          private-key: ${{ secrets.FD_REPO_APP_PRIVATE_KEY }}
+          owner: team-charlie-coderco1
 
       - name: Read the issue and create the service
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO_TOKEN: ${{ steps.repoapp.outputs.token }}
           ISSUE_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
           FAIL_AFTER: ${{ inputs.fail_after == 'none' && '' || inputs.fail_after }}
           RUN_ID: ${{ github.run_id }}
+          CREATE_REPO: ${{ vars.CREATE_REPO == 'true' && '1' || '' }}
+          TERRAFORM_PRS: ${{ vars.TERRAFORM_PRS == 'true' && '1' || '' }}
+          TEMPLATE_REPO: ${{ vars.TEMPLATE_REPO || 'service-template-go' }}
         run: bash scripts/front-door-issue.sh

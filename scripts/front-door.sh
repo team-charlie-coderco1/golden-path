@@ -1,23 +1,35 @@
 #!/usr/bin/env bash
-# The front door (FD-02 step-runner, FD-04 gitops step).
+# The front door (FD-02 step-runner, FD-03 repo step, FD-04 gitops step, FD-05 Terraform PRs).
 #
-# Given a service name, it opens ONE pull request on the gitops repo that adds
-#   services/<name>/dev/values.yaml  and  services/<name>/prod/values.yaml
-# (the layout the services ApplicationSet watches: one Argo app per folder).
+# Given a service name, it
+#   (FD-03, only if CREATE_REPO=1)   creates the service's repository from the template repo
+#   (FD-04)                          opens ONE pull request on the gitops repo that adds
+#                                    services/<name>/dev/values.yaml  and  services/<name>/prod/values.yaml
+#                                    (the layout the services ApplicationSet watches: one Argo app per folder)
+#   (FD-05, only if TERRAFORM_PRS=1 and AWS_NEEDS="S3 bucket")
+#                                    opens one Terraform pull request per environment on this repo
+#                                    (one folder per PR: that is what scripts/detect-service.sh accepts)
 # Run it twice with the same name and the second run creates nothing new.
 #
 # How it stays safe to repeat:
 #   1. It takes a lease in the ledger, so two runs for the same name cannot work at once.
-#   2. Every step LOOKS FIRST (does the branch exist? the file? the PR?) and only creates
+#   2. Every step LOOKS FIRST (does the repo exist? the branch? the file? the PR?) and only creates
 #      what is missing. The ledger then records the step. The ledger cannot make a step
 #      happen once, so the looking is what prevents duplicates.
 #   3. If the service is already on main, it stops and says so.
+#   4. A repository that already has the service's name but was NOT made from our template is never touched.
 #
 # Needs: curl, jq, the AWS CLI (role: dynamodb:UpdateItem on the ledger only), and
-# a GitHub token for the gitops repo (GH_TOKEN, from the GitHub App). The token is never printed.
+# a GitHub token (GH_TOKEN, from the GitHub App) for the gitops repo, and for this repo when TERRAFORM_PRS=1.
+# REPO_TOKEN (a separate token that may create repositories) is only needed when CREATE_REPO=1.
+# Tokens are never printed.
 #
 # Inputs (environment): SERVICE_NAME, TEAM, OWNER, GH_TOKEN
-# Optional: RUN_ID (default: GITHUB_RUN_ID), FAIL_AFTER=branch|dev-file|folder (test hook for FD-07)
+# Optional: RUN_ID (default: GITHUB_RUN_ID)
+#   FAIL_AFTER=repo|branch|dev-file|folder|terraform-dev   (test hook: stop with an error after that step)
+#   CREATE_REPO=1, TEMPLATE_REPO (default service-template-go), REPO_TOKEN, NEW_REPO_PRIVATE=true|false
+#   TERRAFORM_PRS=1, AWS_NEEDS ("S3 bucket" to ask for a bucket), PLATFORM_REPO (default GITHUB_REPOSITORY),
+#   TF_BASE (default develop), AWS_ACCOUNT_ID
 #   ISSUE_NUMBER + ISSUE_TOKEN: post each step as a comment on the request issue
 #   (the issue is in this repo, GITHUB_REPOSITORY; the token only needs issues: write)
 set -uo pipefail
@@ -37,6 +49,20 @@ FAIL_AFTER="${FAIL_AFTER:-}"
 ISSUE_NUMBER="${ISSUE_NUMBER:-}"
 BRANCH="front-door/$SERVICE"
 
+# FD-03: repository from the template.
+CREATE_REPO="${CREATE_REPO:-}"
+TEMPLATE_REPO="${TEMPLATE_REPO:-service-template-go}"
+REPO_TOKEN="${REPO_TOKEN:-${GH_TOKEN:-}}"
+NEW_REPO_PRIVATE="${NEW_REPO_PRIVATE:-true}"
+
+# FD-05: Terraform PRs for the service's AWS needs.
+TERRAFORM_PRS="${TERRAFORM_PRS:-}"
+AWS_NEEDS="${AWS_NEEDS:-}"
+PLATFORM_REPO="${PLATFORM_REPO:-${GITHUB_REPOSITORY:-$GITOPS_OWNER/golden-path}}"
+TF_BASE="${TF_BASE:-develop}"
+AWS_ACCOUNT_ID="${AWS_ACCOUNT_ID:-673664038538}"
+EXAMPLE_DIR="terraform/services/_example"
+
 # The first image is a placeholder that is already proven on the cluster (traefik/whoami),
 # so the service is live on HTTPS straight away. The service's own build replaces it later.
 PLACEHOLDER_REPOSITORY="${PLACEHOLDER_REPOSITORY:-traefik/whoami}"
@@ -45,12 +71,15 @@ PLACEHOLDER_TAG="${PLACEHOLDER_TAG:-v1.10.3}"
 PLACEHOLDER_DIGEST="${PLACEHOLDER_DIGEST:-sha256:02d8fe035f170f91cbb5e458a57f4cefab747436f8244a0eb2d66785fe5e565f}"
 ENVIRONMENTS="dev prod"
 
-RESERVED="root cert-manager traefik monitoring external-dns argocd default kube-system"
+# Names of things that already exist, so a service can never be called one of them.
+RESERVED="root cert-manager traefik monitoring external-dns argocd default kube-system golden-path golden-path-gitops $TEMPLATE_REPO"
 
 TMP=$(mktemp -d)
 SUMMARY=()      # lines for the summary table
 HAVE_LEASE=0
 FINAL="failed"
+REPO_URL=""
+TF_PR_URLS=()
 
 say()  { echo "front-door: $*"; }
 # Show untrusted text safely: keep letters, numbers . _ - only, at most 40 characters.
@@ -76,9 +105,15 @@ finish() {
     echo "| Step | Result | Ledger | Seconds |"
     echo "|---|---|---|---|"
     for line in "${SUMMARY[@]:-}"; do [ -n "$line" ] && echo "$line"; done
+    [ -n "${REPO_URL:-}" ] && { echo; echo "Repository: $REPO_URL"; }
     [ -n "${PR_URL:-}" ] && { echo; echo "Pull request: $PR_URL"; }
+    for u in "${TF_PR_URLS[@]:-}"; do [ -n "$u" ] && echo "Terraform pull request: $u"; done
   } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
-  if [ "$FINAL" = "done" ]; then notify "Done. Pull request: ${PR_URL:-unknown}"
+  if [ "$FINAL" = "done" ]; then
+    local extra=""
+    [ -n "${REPO_URL:-}" ] && extra="$extra Repository: $REPO_URL."
+    for u in "${TF_PR_URLS[@]:-}"; do [ -n "$u" ] && extra="$extra Terraform pull request: $u."; done
+    notify "Done. Pull request: ${PR_URL:-unknown}.$extra"
   elif [ "$FINAL" = "failed" ]; then notify "The run stopped. Fix the cause and run it again: steps that are already done are skipped."
   else notify "Finished: $FINAL"; fi
   rm -rf "$TMP"
@@ -87,10 +122,11 @@ finish() {
 trap finish EXIT
 
 # ---- GitHub API helper. Result: $CODE (HTTP status) and $RESP (body). Token never printed.
+# API_TOKEN (set for one call) overrides GH_TOKEN, e.g. the repository-creating token.
 api() {
   local method="$1" path="$2" body="${3:-}"
   local args=(-sS -o "$TMP/resp" -w '%{http_code}' -X "$method"
-    -H "Authorization: Bearer ${GH_TOKEN:?GH_TOKEN is not set}"
+    -H "Authorization: Bearer ${API_TOKEN:-${GH_TOKEN:?GH_TOKEN is not set}}"
     -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
   [ -n "$body" ] && args+=(-d "$body")
   CODE=$(curl "${args[@]}" "$API$path") || die "cannot reach GitHub"
@@ -106,6 +142,9 @@ api_fail() { die "GitHub answered $CODE for $1: $(jq -r '.message // empty' <<<"
 for r in $RESERVED; do [ "$SERVICE" = "$r" ] && die "'$(show "$SERVICE")' is a reserved name"; done
 [[ "$TEAM"  =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "TEAM is required (letters, numbers, - _ .)"
 [[ "$OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "OWNER is required (letters, numbers, - _ .)"
+[[ "$NEW_REPO_PRIVATE" =~ ^(true|false)$ ]] || die "NEW_REPO_PRIVATE must be true or false"
+[[ "$TEMPLATE_REPO" =~ ^[A-Za-z0-9._-]+$ ]] || die "TEMPLATE_REPO has characters that are not allowed"
+[[ "$AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || die "AWS_ACCOUNT_ID must be 12 digits"
 
 # ---- 2. Take the lease.
 ledger_take_lease "$SERVICE" "$RUN_ID"; rc=$?
@@ -151,6 +190,36 @@ record() {  # record <step> <what happened> <seconds> <reused: 1 if it already e
   notify "Step \`$step\`: $result (ledger: $led, $secs s)"
   [ "$FAIL_AFTER" = "$step" ] && die "forced failure after $step (test hook)"
   return 0
+}
+
+# FD-03. Create the service's repository from the template. Off unless CREATE_REPO=1.
+step_repo() {
+  [ "$CREATE_REPO" = 1 ] || return 0
+  local t=$SECONDS result reused=0
+  local tpl="/repos/$GITOPS_OWNER/$TEMPLATE_REPO" mine="/repos/$GITOPS_OWNER/$SERVICE"
+
+  API_TOKEN="$REPO_TOKEN" api GET "$tpl"
+  [ "$CODE" = 200 ] || api_fail "reading the template repository '$(show "$TEMPLATE_REPO")'"
+  [ "$(jq -r '.is_template' <<<"$RESP")" = true ] \
+    || die "'$(show "$TEMPLATE_REPO")' is not marked as a template repository"
+
+  API_TOKEN="$REPO_TOKEN" api GET "$mine"
+  case $CODE in
+    200) if [ "$(jq -r '.template_repository.name // empty' <<<"$RESP")" = "$TEMPLATE_REPO" ]; then
+           result="reused existing repository"; reused=1
+         else
+           die "a repository called '$(show "$SERVICE")' already exists and was not made from the template. Not touching it. Choose another name."
+         fi ;;
+    404) local body
+         body=$(jq -nc --arg o "$GITOPS_OWNER" --arg n "$SERVICE" --arg d "Created by the front door for team $TEAM" \
+                 --argjson p "$NEW_REPO_PRIVATE" '{owner:$o,name:$n,description:$d,private:$p}')
+         API_TOKEN="$REPO_TOKEN" api POST "$tpl/generate" "$body"
+         [ "$CODE" = 201 ] || api_fail "creating the repository from the template"
+         result="created repository from the template" ;;
+    *)   api_fail "looking for the repository" ;;
+  esac
+  REPO_URL="https://github.com/$GITOPS_OWNER/$SERVICE"
+  record repo "$result" $((SECONDS - t)) "$reused"
 }
 
 step_branch() {
@@ -233,9 +302,113 @@ The image is a placeholder (traefik/whoami) until the service's own build replac
   record pull-request "$result" $((SECONDS - t)) "$reused"
 }
 
+# ---- FD-05. The Terraform for one environment, built from terraform/services/_example.
+# Only the three things that belong to this service are changed. If the example stops looking
+# the way this expects, the run stops instead of writing something wrong.
+tf_main() {  # tf_main <env>  (prints main.tf)
+  local env="$1" out
+  out=$(sed -E \
+    -e "s|^([[:space:]]*namespace[[:space:]]*=[[:space:]]*)\"example\"|\\1\"$env\"|" \
+    -e "s|^([[:space:]]*service_account[[:space:]]*=[[:space:]]*)\"example\"|\\1\"$SERVICE-$env\"|" \
+    -e "s|^([[:space:]]*role_name[[:space:]]*=[[:space:]]*)\"linkly-svc-example-role\"|\\1\"linkly-svc-$SERVICE-$env-role\"|" \
+    "$EXAMPLE_DIR/main.tf") || return 1
+  grep -q 'example' <<<"$out" && return 1
+  grep -q "namespace[[:space:]]*=[[:space:]]*\"$env\"" <<<"$out" || return 1
+  grep -q "service_account[[:space:]]*=[[:space:]]*\"$SERVICE-$env\"" <<<"$out" || return 1
+  grep -q "role_name[[:space:]]*=[[:space:]]*\"linkly-svc-$SERVICE-$env-role\"" <<<"$out" || return 1
+  printf '%s\n' "$out"
+}
+
+tf_vars() {  # tf_vars <env>
+  cat <<TFV
+# Created by the front door for $SERVICE ($1). No secrets here.
+bucket_name = "linkly-svc-$SERVICE-$1-$AWS_ACCOUNT_ID"
+
+default_tags = {
+  Team        = "$TEAM"
+  Service     = "$SERVICE"
+  Environment = "$1"
+  CostCentre  = "engineering"
+}
+TFV
+}
+
+step_terraform() {  # step_terraform <dev|prod>: one branch, four files and one PR for this environment
+  local env="$1" step="terraform-$1" t=$SECONDS
+  local R="/repos/$PLATFORM_REPO" br="front-door/$SERVICE-tf-$env" dir="terraform/services/$SERVICE/$env"
+  local created=0 made_files=0 pr
+
+  # Already on the base branch? Then it was done before. Leave it alone.
+  api GET "$R/contents/$dir/main.tf?ref=$TF_BASE"
+  case $CODE in
+    200) record "$step" "already on $TF_BASE" $((SECONDS - t)) 1; return 0 ;;
+    404) ;;
+    *)   api_fail "looking for $dir on $TF_BASE" ;;
+  esac
+
+  local main_tf
+  main_tf=$(tf_main "$env") || die "terraform/services/_example/main.tf is not in the shape the front door expects. Nothing was created for $env."
+
+  api GET "$R/git/ref/heads/$br"
+  case $CODE in
+    200) ;;
+    404) api GET "$R/git/ref/heads/$TF_BASE"; [ "$CODE" = 200 ] || api_fail "reading $TF_BASE"
+         local sha; sha=$(jq -r '.object.sha' <<<"$RESP")
+         api POST "$R/git/refs" "$(jq -nc --arg r "refs/heads/$br" --arg s "$sha" '{ref:$r,sha:$s}')"
+         [ "$CODE" = 201 ] || api_fail "creating the Terraform branch"
+         created=1 ;;
+    *)   api_fail "looking for the Terraform branch" ;;
+  esac
+
+  local name content path
+  for name in main.tf variables.tf versions.tf terraform.tfvars; do
+    path="$dir/$name"
+    api GET "$R/contents/$path?ref=$br"
+    case $CODE in
+      200) ;;
+      404) case $name in
+             main.tf)          content=$(printf '%s\n' "$main_tf" | base64 -w0) ;;
+             terraform.tfvars) content=$(tf_vars "$env" | base64 -w0) ;;
+             *)                content=$(base64 -w0 < "$EXAMPLE_DIR/$name") ;;
+           esac
+           api PUT "$R/contents/$path" \
+             "$(jq -nc --arg m "Add $SERVICE $env Terraform (front door)" --arg c "$content" --arg b "$br" '{message:$m,content:$c,branch:$b}')"
+           [ "$CODE" = 201 ] || api_fail "creating $path"
+           created=1 ;;
+      *)   api_fail "looking for $path" ;;
+    esac
+  done
+
+  api GET "$R/pulls?state=open&head=${PLATFORM_REPO%%/*}:$br"
+  [ "$CODE" = 200 ] || api_fail "looking for the Terraform pull request"
+  if [ "$(jq 'length' <<<"$RESP")" -gt 0 ]; then
+    pr=$(jq -r '.[0].html_url' <<<"$RESP")
+  else
+    local body="Added by the front door for \`$SERVICE\` ($env): an S3 bucket and the role that lets the service use it.
+
+Bucket: linkly-svc-$SERVICE-$env-$AWS_ACCOUNT_ID
+Role: linkly-svc-$SERVICE-$env-role (inside the service permissions boundary)
+Namespace and service account: $env / $SERVICE-$env
+
+The Terraform Services workflow posts the plan on this PR. Read it before you approve.
+Nothing is created in AWS until this reaches main: the apply runs on a push to main."
+    api POST "$R/pulls" "$(jq -nc --arg t "Add $SERVICE $env AWS resources" --arg h "$br" --arg b "$body" --arg base "$TF_BASE" '{title:$t,head:$h,base:$base,body:$b}')"
+    [ "$CODE" = 201 ] || api_fail "opening the Terraform pull request"
+    pr=$(jq -r '.html_url' <<<"$RESP"); created=1
+  fi
+  TF_PR_URLS+=("$pr")
+  if [ "$created" = 1 ]; then record "$step" "opened Terraform PR" $((SECONDS - t)) 0
+  else record "$step" "reused open Terraform PR" $((SECONDS - t)) 1; fi
+}
+
+step_repo
 step_branch
 step_folder
 step_pull_request
+
+if [ "$TERRAFORM_PRS" = 1 ] && [ "$AWS_NEEDS" = "S3 bucket" ]; then
+  for env in $ENVIRONMENTS; do step_terraform "$env"; done
+fi
 
 FINAL="done"
 say "done. Pull request: $PR_URL"
