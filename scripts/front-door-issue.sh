@@ -44,8 +44,16 @@ author=$(jq -r '.user.login' <<<"$ISSUE_JSON")
 
 if [ "$workload" != "Web service" ]; then reply "Stopped: only web services are supported. Nothing was created."; exit 1; fi
 if [ "$lang" != "Go" ]; then reply "Stopped: only Go is supported. Nothing was created."; exit 1; fi
-reply "Request read: service \`$(show "$name")\`, squad \`$(show "$squad")\`, owner @$(show "$author"), AWS needs: $(show "${aws_needs:-none}"). $(
-  [ "$aws_needs" = "S3 bucket" ] && echo "AWS resources are not created yet (FD-05), so this request only creates the service.")"
 
-export SERVICE_NAME="$name" TEAM="$squad" OWNER="$author"
+note=""
+if [ "$aws_needs" = "S3 bucket" ]; then
+  if [ "${TERRAFORM_PRS:-}" = 1 ]; then
+    note="Terraform pull requests for the bucket (dev and prod) will be opened for review. Nothing is created in AWS until they reach main."
+  else
+    note="AWS resources are not created yet, so this request only creates the service."
+  fi
+fi
+reply "Request read: service \`$(show "$name")\`, squad \`$(show "$squad")\`, owner @$(show "$author"), AWS needs: $(show "${aws_needs:-none}"). $note"
+
+export SERVICE_NAME="$name" TEAM="$squad" OWNER="$author" AWS_NEEDS="$aws_needs"
 exec bash scripts/front-door.sh

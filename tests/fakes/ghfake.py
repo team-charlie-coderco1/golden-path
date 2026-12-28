@@ -11,10 +11,15 @@ def issue(body,assoc="MEMBER",labels=("new-service",),state="open",login="aamir"
     return {"body":body,"author_association":assoc,"labels":[{"name":l} for l in labels],"state":state,"user":{"login":login}}
 S = {"issues":{1:issue(form("orders")),2:issue(form("stranger"),assoc="NONE"),3:issue(form("Bad_Name!`@everyone")),
    4:issue(form("nolabel"),labels=()),5:issue(form("worker1",wl="Worker")),6:issue(form("search",aws="S3 bucket")),
-   7:issue(form("billing")),8:issue(form("traefik")),9:issue(form("invoices"))},"comments":{},
-   "refs": {"heads/main": "a"*40}, "files": {}, "pulls": [], "calls": []}
+   7:issue(form("billing")),8:issue(form("traefik")),9:issue(form("invoices")),
+   10:issue(form("vault",aws="S3 bucket")),11:issue(form("plain",aws="No AWS resources"))},"comments":{},
+   "refs": {"heads/main": "a"*40, "heads/develop": "b"*40}, "files": {}, "pulls": [], "calls": [],
+   # repositories that already exist: the template, one that is not from the template, and the platform repos
+   "repos": {"service-template-go": {"is_template": True}, "foreign": {}, "golden-path": {}, "golden-path-gitops": {}}}
 for _f in ("services/whoami/dev/values.yaml","services/whoami/prod/values.yaml","services/halflive/dev/values.yaml"):
     S["files"][("main",_f)] = "x"
+# a service whose dev Terraform is already on develop
+S["files"][("develop","terraform/services/tfdone/dev/main.tf")] = "x"
 class H(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def send(self, code, obj=None):
@@ -26,7 +31,21 @@ class H(BaseHTTPRequestHandler):
         assert self.headers.get("Authorization","").startswith("Bearer "), "no token"
         with LOCK:
             S["calls"].append(f"{method} {p}")
-            m = re.match(r"/repos/[^/]+/[^/]+/(.*)", p); r = m.group(1)
+            m = re.match(r"/repos/[^/]+/([^/]+)(?:/(.*))?$", p); repo = m.group(1); r = m.group(2) or ""
+            if r == "" and method == "GET":
+                if repo in S["repos"]:
+                    x = {"name": repo, "is_template": bool(S["repos"][repo].get("is_template"))}
+                    if S["repos"][repo].get("template"): x["template_repository"] = {"name": S["repos"][repo]["template"]}
+                    return self.send(200, x)
+                return self.send(404, {"message": "Not Found"})
+            if r == "generate" and method == "POST":
+                if not S["repos"].get(repo, {}).get("is_template"): return self.send(404, {"message": "Not Found"})
+                if body["name"] in S["repos"]: return self.send(422, {"message": "name already exists"})
+                S["repos"][body["name"]] = {"template": repo, "private": body.get("private"), "polls": 1,
+                    "files": {"go.mod": "module service-template-go\n\ngo 1.27.4\n", ".gitignore": "# binaries\n/service-template-go\n",
+                              ".dockerignore": "/service-template-go\n", "README.md": "# Golden Path Go Service Template\n\ndocker build -t service-template-go:local .\n"},
+                    "shas": {}}
+                return self.send(201, {"name": body["name"]})
             mi = re.match(r"issues/(\d+)(/comments)?$", r)
             if mi:
                 n = int(mi.group(1))
@@ -41,6 +60,20 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200,{"object":{"sha":S["refs"][k]}}) if k in S["refs"] else self.send(404,{"message":"Not Found"})
             if method=="POST" and r=="git/refs":
                 S["refs"][body["ref"].replace("refs/","",1)] = body["sha"]; return self.send(201,{})
+            if r.startswith("contents/") and S["repos"].get(repo, {}).get("template"):
+                R = S["repos"][repo]; path = r[len("contents/"):]
+                if method == "GET":
+                    if path == "go.mod" and R["polls"] > 0:
+                        R["polls"] -= 1; return self.send(404, {"message": "Not Found"})
+                    if path not in R["files"]: return self.send(404, {"message": "Not Found"})
+                    import base64
+                    return self.send(200, {"sha": R["shas"].setdefault(path, "sha0"), "encoding": "base64",
+                                           "content": base64.encodebytes(R["files"][path].encode()).decode()})
+                if method == "PUT":
+                    import base64
+                    if path not in R["files"] or body.get("sha") != R["shas"].get(path, "sha0"): return self.send(409, {"message": "sha does not match"})
+                    R["files"][path] = base64.b64decode(body["content"]).decode(); R["shas"][path] = "sha" + str(len(S["calls"]))
+                    return self.send(200, {})
             if r.startswith("contents/"):
                 path = r[len("contents/"):]
                 if method=="GET":
@@ -52,10 +85,12 @@ class H(BaseHTTPRequestHandler):
                 head = q["head"][0].split(":",1)[1]
                 return self.send(200,[x for x in S["pulls"] if x["head"]==head and x["state"]=="open"])
             if method=="POST" and r=="pulls":
-                x = {"head":body["head"],"state":"open","html_url":f"https://example.test/pull/{len(S['pulls'])+1}","title":body["title"]}
+                x = {"head":body["head"],"base":body.get("base"),"state":"open","html_url":f"https://example.test/pull/{len(S['pulls'])+1}","title":body["title"]}
                 S["pulls"].append(x); return self.send(201,x)
             if method=="GET" and r=="_state":
-                return self.send(200,{"pulls":len(S["pulls"]),"branches":[k for k in S["refs"] if k!="heads/main"],"files":[f"{b}:{pp}" for (b,pp) in S["files"] if b!="main"],"contents":{f"{b}:{pp}":c for (b,pp),c in S["files"].items() if b!="main"},"calls":S["calls"]})
+                return self.send(200,{"pulls":len(S["pulls"]),"pull_heads":[x["head"] for x in S["pulls"]],"pull_bases":{x["head"]:x["base"] for x in S["pulls"]},
+                  "repos":{k:{kk:vv for kk,vv in v.items() if kk not in ("shas","polls")} for k,v in S["repos"].items()},
+                  "branches":[k for k in S["refs"] if k not in ("heads/main","heads/develop")],"files":[f"{b}:{pp}" for (b,pp) in S["files"] if b not in ("main","develop")],"contents":{f"{b}:{pp}":c for (b,pp),c in S["files"].items() if b not in ("main","develop")},"calls":S["calls"]})
             self.send(404,{"message":"unhandled "+method+" "+p})
     def do_GET(self): self.handle_any("GET")
     def do_POST(self): self.handle_any("POST")
