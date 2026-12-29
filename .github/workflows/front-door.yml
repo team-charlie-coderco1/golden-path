@@ -20,6 +20,12 @@ on:
         description: "Person or team to contact (becomes the owner annotation)"
         required: true
         type: string
+      language:
+        description: "The language of the service"
+        required: false
+        default: "Go"
+        type: choice
+        options: ["Go", "Python"]
       aws_needs:
         description: "What AWS resources the service needs"
         required: false
@@ -90,9 +96,11 @@ jobs:
           TEAM: ${{ inputs.team }}
           OWNER: ${{ inputs.owner }}
           AWS_NEEDS: ${{ inputs.aws_needs }}
+          LANGUAGE: ${{ inputs.language }}
           FAIL_AFTER: ${{ inputs.fail_after == 'none' && '' || inputs.fail_after }}
           RUN_ID: ${{ github.run_id }}
           CREATE_REPO: ${{ vars.CREATE_REPO == 'true' && '1' || '' }}
           TERRAFORM_PRS: ${{ vars.TERRAFORM_PRS == 'true' && '1' || '' }}
           TEMPLATE_REPO: ${{ vars.TEMPLATE_REPO || 'service-template-go' }}
+          TEMPLATE_REPO_PYTHON: ${{ vars.TEMPLATE_REPO_PYTHON || 'golden-path-python-template' }}
         run: bash scripts/front-door.sh

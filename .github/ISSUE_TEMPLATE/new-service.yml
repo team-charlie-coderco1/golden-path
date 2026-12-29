@@ -30,6 +30,7 @@ body:
       label: Language
       options:
         - Go
+        - Python
     validations:
       required: true
   - type: dropdown

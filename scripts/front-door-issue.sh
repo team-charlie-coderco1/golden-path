@@ -43,7 +43,7 @@ workload=$(field "Workload type"); aws_needs=$(field "AWS needs")
 author=$(jq -r '.user.login' <<<"$ISSUE_JSON")
 
 if [ "$workload" != "Web service" ]; then reply "Stopped: only web services are supported. Nothing was created."; exit 1; fi
-if [ "$lang" != "Go" ]; then reply "Stopped: only Go is supported. Nothing was created."; exit 1; fi
+if [ "$lang" != "Go" ] && [ "$lang" != "Python" ]; then reply "Stopped: only Go and Python are supported. Nothing was created."; exit 1; fi
 
 note=""
 if [ "$aws_needs" = "S3 bucket" ] || [ "$aws_needs" = "SQS queue" ]; then
@@ -56,5 +56,5 @@ if [ "$aws_needs" = "S3 bucket" ] || [ "$aws_needs" = "SQS queue" ]; then
 fi
 reply "Request read: service \`$(show "$name")\`, squad \`$(show "$squad")\`, owner @$(show "$author"), AWS needs: $(show "${aws_needs:-none}"). $note"
 
-export SERVICE_NAME="$name" TEAM="$squad" OWNER="$author" AWS_NEEDS="$aws_needs"
+export SERVICE_NAME="$name" TEAM="$squad" OWNER="$author" AWS_NEEDS="$aws_needs" LANGUAGE="$lang"
 exec bash scripts/front-door.sh

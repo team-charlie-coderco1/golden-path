@@ -94,4 +94,5 @@ jobs:
           CREATE_REPO: ${{ vars.CREATE_REPO == 'true' && '1' || '' }}
           TERRAFORM_PRS: ${{ vars.TERRAFORM_PRS == 'true' && '1' || '' }}
           TEMPLATE_REPO: ${{ vars.TEMPLATE_REPO || 'service-template-go' }}
+          TEMPLATE_REPO_PYTHON: ${{ vars.TEMPLATE_REPO_PYTHON || 'golden-path-python-template' }}
         run: bash scripts/front-door-issue.sh
