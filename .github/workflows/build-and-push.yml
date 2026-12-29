@@ -57,6 +57,9 @@ jobs:
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       image-tag: ${{ env.IMAGE_TAG }}
+      image-id: ${{ steps.sbom.outputs.image-id }}
+      sbom-artifact-id: ${{ steps.upload-sbom.outputs.artifact-id }}
+      sbom-sha256: ${{ steps.sbom.outputs.sbom-sha256 }}
 
     env:
       AWS_REGION: eu-west-2
@@ -90,6 +93,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          path: service-source
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -97,7 +101,7 @@ jobs:
       - name: Build container image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
-          context: .
+          context: ./service-source
           platforms: linux/amd64
           tags: service-build:${{ env.IMAGE_TAG }}
           load: true
@@ -105,8 +109,140 @@ jobs:
           cache-from: type=gha,scope=service-build-${{ inputs.ecr-repository }}
           cache-to: type=gha,mode=max,scope=service-build-${{ inputs.ecr-repository }}
 
-      # TEAMCHARLI-42: Add the vulnerability scan gate
-      # and SBOM generation here, before publishing.
+      # TEAMCHARLI-42: Scan before publishing.
+      # Actionlint 1.7.12 does not recognise the documented
+      # job.workflow_sha property (upstream issue #757).
+      - name: Resolve central security policy revision
+        id: policy-revision
+        env:
+          JOB_CONTEXT: ${{ toJSON(job) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! jq -e '.workflow_repository == "team-charlie-coderco1/golden-path"' \
+            <<< "$JOB_CONTEXT" > /dev/null; then
+            echo "::error::Unexpected workflow repository"
+            exit 1
+          fi
+
+          if ! POLICY_SHA=$(jq -er '.workflow_sha' <<< "$JOB_CONTEXT"); then
+            echo "::error::Workflow revision unavailable"
+            exit 1
+          fi
+
+          if [[ ! "$POLICY_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Invalid central workflow revision"
+            exit 1
+          fi
+
+          echo "sha=$POLICY_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout central security policy
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: team-charlie-coderco1/golden-path
+          ref: ${{ steps.policy-revision.outputs.sha }}
+          path: .golden-path-security
+          persist-credentials: false
+
+      - name: Verify central security policy revision
+        env:
+          EXPECTED_SHA: ${{ steps.policy-revision.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACTUAL_SHA=$(git -C .golden-path-security rev-parse HEAD)
+
+          [[ "$ACTUAL_SHA" == "$EXPECTED_SHA" ]]
+
+          echo "Verified central security policy: $ACTUAL_SHA"
+
+      - name: Scan container vulnerabilities
+        id: trivy-scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_IMAGE_SRC: docker
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: service-build:${{ env.IMAGE_TAG }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          format: json
+          output: ${{ runner.temp }}/trivy-report.json
+          exit-code: '0'
+          list-all-pkgs: true
+          trivy-config: .golden-path-security/security/trivy.yaml
+          trivyignores: .golden-path-security/security/.trivyignore
+
+      - name: Enforce vulnerability policy
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          IMAGE_ID=$(docker image inspect \
+            --format '{{.Id}}' "service-build:${IMAGE_TAG}")
+
+          python3 .golden-path-security/security/trivy-gate.py \
+            "$RUNNER_TEMP/trivy-report.json" \
+            "$IMAGE_ID" \
+            "$GITHUB_STEP_SUMMARY"
+
+
+      - name: Upload vulnerability report
+        if: ${{ !cancelled() && steps.trivy-scan.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vulnerability-report-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trivy-report.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Generate CycloneDX SBOM
+        id: sbom
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          IMAGE_ID=$(docker image inspect \
+            --format '{{.Id}}' "service-build:${IMAGE_TAG}")
+
+          [[ "$IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          DIGEST_NAME="${IMAGE_ID/:/-}"
+          SBOM_FILE="$RUNNER_TEMP/sbom-local-config-${DIGEST_NAME}.cdx.json"
+
+          trivy convert \
+            --format cyclonedx \
+            --output "$SBOM_FILE" \
+            "$RUNNER_TEMP/trivy-report.json"
+
+          jq -e '
+            .bomFormat == "CycloneDX" and
+            (.components | type == "array" and length > 0)
+          ' "$SBOM_FILE" > /dev/null
+
+          {
+            echo "image-id=$IMAGE_ID"
+            echo "file=$SBOM_FILE"
+            echo "sbom-sha256=$(sha256sum "$SBOM_FILE" | cut -d ' ' -f1)"
+            echo "artifact-name=sbom-local-config-$DIGEST_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Generated SBOM for local image ID: $IMAGE_ID"
+
+      - name: Upload local image SBOM
+        id: upload-sbom
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.sbom.outputs.artifact-name }}-${{ github.run_attempt }}
+          path: ${{ steps.sbom.outputs.file }}
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Save container image
         if: >-
@@ -156,9 +292,9 @@ jobs:
       id-token: write
 
     outputs:
-      image-uri: ${{ steps.publish.outputs.image-uri }}
-      image-digest: ${{ steps.publish.outputs.image-digest }}
-      image-reference: ${{ steps.publish.outputs.image-reference }}
+      image-uri: ${{ steps.finalise.outputs.image-uri }}
+      image-digest: ${{ steps.finalise.outputs.image-digest }}
+      image-reference: ${{ steps.finalise.outputs.image-reference }}
 
     env:
       AWS_REGION: eu-west-2
@@ -173,12 +309,38 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: image-artifact
 
+      - name: Download scanned image SBOM
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.sbom-artifact-id }}
+          path: sbom-artifact
+
       - name: Load container image
+        env:
+          EXPECTED_IMAGE_ID: ${{ needs.build.outputs.image-id }}
+          EXPECTED_SBOM_SHA: ${{ needs.build.outputs.sbom-sha256 }}
         shell: bash
         run: |
           set -euo pipefail
           docker load --input image-artifact/image.tar
-          docker image inspect "service-build:${IMAGE_TAG}" > /dev/null
+          [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED_SBOM_SHA" =~ ^[a-f0-9]{64}$ ]]
+
+          ACTUAL_IMAGE_ID=$(docker image inspect \
+            --format '{{.Id}}' "service-build:${IMAGE_TAG}")
+
+          [[ "$ACTUAL_IMAGE_ID" == "$EXPECTED_IMAGE_ID" ]]
+
+          SBOM_FILE="sbom-artifact/sbom-local-config-${EXPECTED_IMAGE_ID/:/-}.cdx.json"
+
+          test -s "$SBOM_FILE"
+
+          ACTUAL_SBOM_SHA=$(sha256sum "$SBOM_FILE" | cut -d ' ' -f1)
+
+          [[ "$ACTUAL_SBOM_SHA" == "$EXPECTED_SBOM_SHA" ]]
+
+          echo "Verified scanned image and SBOM artifact."
+
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
@@ -258,6 +420,85 @@ jobs:
             echo "- Digest: \`${DIGEST}\`"
             echo "- Immutable reference: \`${IMAGE_REFERENCE}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify registry image and prepare SBOM
+        id: registry-sbom
+        env:
+          DIGEST: ${{ steps.publish.outputs.image-digest }}
+          EXPECTED_IMAGE_ID: ${{ needs.build.outputs.image-id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          aws ecr batch-get-image \
+            --region "$AWS_REGION" \
+            --registry-id "$AWS_ACCOUNT_ID" \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageDigest=$DIGEST" \
+            --accepted-media-types \
+              application/vnd.docker.distribution.manifest.v2+json \
+              application/vnd.oci.image.manifest.v1+json \
+            --output json > registry-response.json
+
+          jq -e --arg digest "$DIGEST" '
+            (.failures | length) == 0 and
+            (.images | length) == 1 and
+            .images[0].imageId.imageDigest == $digest
+          ' registry-response.json > /dev/null
+
+          jq -j '.images[0].imageManifest' \
+            registry-response.json > registry-manifest.json
+
+          ACTUAL_DIGEST="sha256:$(sha256sum registry-manifest.json | cut -d ' ' -f1)"
+
+          [[ "$ACTUAL_DIGEST" == "$DIGEST" ]]
+
+          jq -e --arg expected "$EXPECTED_IMAGE_ID" '
+            .schemaVersion == 2 and
+            .config.digest == $expected and
+            (.layers | type == "array")
+          ' registry-manifest.json > /dev/null
+
+          DIGEST_NAME="${DIGEST/:/-}"
+          SBOM_FILE="sbom-${DIGEST_NAME}.cdx.json"
+
+          cp "sbom-artifact/sbom-local-config-${EXPECTED_IMAGE_ID/:/-}.cdx.json" \
+            "$SBOM_FILE"
+
+          {
+            echo "file=$SBOM_FILE"
+            echo "artifact-name=sbom-$DIGEST_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Verified registry digest and associated SBOM: $DIGEST"
+
+      - name: Upload registry digest SBOM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.registry-sbom.outputs.artifact-name }}
+          path: ${{ steps.registry-sbom.outputs.file }}
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+      - name: Finalise verified publishing outputs
+        id: finalise
+        env:
+          IMAGE_URI: ${{ steps.publish.outputs.image-uri }}
+          DIGEST: ${{ steps.publish.outputs.image-digest }}
+          IMAGE_REFERENCE: ${{ steps.publish.outputs.image-reference }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          {
+            echo "image-uri=$IMAGE_URI"
+            echo "image-digest=$DIGEST"
+            echo "image-reference=$IMAGE_REFERENCE"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Log out of ECR
         if: always()
