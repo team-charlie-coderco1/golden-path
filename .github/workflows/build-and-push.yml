@@ -163,6 +163,13 @@ jobs:
 
           echo "Verified central security policy: $ACTUAL_SHA"
 
+      - name: Validate vulnerability exceptions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .golden-path-security/security/validate-trivyignore.py \
+            .golden-path-security/security/.trivyignore
+
       - name: Prepare image archive
         id: archive
         shell: bash

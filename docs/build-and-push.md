@@ -7,7 +7,7 @@ and publishing pipeline for Golden Path service repositories.
 
 Workflow: `.github/workflows/build-and-push.yml`
 
-Tracking tickets: TEAMCHARLI-41 and IMG-01.
+Tracking tickets: TEAMCHARLI-41, TEAMCHARLI-42 (CI-09) and IMG-01.
 
 ## Inputs
 
@@ -70,9 +70,9 @@ pull request and push triggers.
 Pull request builds validate the container without assuming
 an AWS role or publishing an image.
 
-AWS publishing input validation, image saving, artifact
-upload and the publish job run only on eligible pushes
-to main from non-template repositories.
+Every built image is saved and scanned locally.
+AWS publishing input validation, image artifact upload and
+publication remain restricted to eligible non-template main pushes.
 
 All four conditions check github.event.repository.is_template.
 An explicit repository identity check also excludes
@@ -347,12 +347,85 @@ be denied AWS access unless its identity is authorised.
 The publish job uses GitHub OIDC to obtain temporary AWS
 credentials and validates the expected AWS account.
 
-TEAMCHARLI-42 must add the blocking vulnerability scan
-gate and SBOM generation before this workflow is used
-for production deployment.
+TEAMCHARLI-42 implements the blocking vulnerability scan gate
+and CycloneDX SBOM generation. Live integration validation
+remains outstanding.
 
 ECR scan-on-push is not a replacement for a blocking
 vulnerability scan gate.
+
+## CI-09: Vulnerability scanning and SBOMs
+
+### Security policy
+
+Trivy action v0.36.0 is pinned to commit
+ed142fd0673e97e23eac54620cfb913e5ce36c25.
+The scanner version is fixed at v0.77.0.
+
+All vulnerability severities are reported, including unfixed
+findings. CRITICAL findings block the pipeline. HIGH and lower
+findings are reported without blocking. Scanner errors, invalid
+reports and image identity mismatches fail closed.
+
+### Artifact integrity
+
+The workflow saves the image once and independently calculates
+its configuration digest and archive checksum. Trivy scans that
+same archive, and the SBOM is generated from its scan report.
+
+Before publishing, both archive and SBOM checksums are verified.
+The ECR manifest is checked against its registry digest and
+the scanned configuration digest before publishing outputs
+are released to GitOps.
+
+### SBOM retrieval
+
+Scan reports are retained for 30 days and SBOMs for 90 days.
+
+Published SBOM artifacts use the name sbom-sha256-REGISTRY_DIGEST.
+The filename has the same digest-based name and .cdx.json extension.
+
+Given the deployed digest and service repository, search:
+
+    SERVICE_REPO=owner/service-repository
+    DIGEST=sha256:REPLACE_WITH_REGISTRY_DIGEST
+    ARTIFACT="sbom-${DIGEST/:/-}"
+
+    gh api -X GET "repos/$SERVICE_REPO/actions/artifacts" -f name="$ARTIFACT" --jq '.artifacts[] | select(.expired == false) | {name,id,run_id:.workflow_run.id}'
+
+Download the matching artifact:
+
+    gh run download RUN_ID --repo "$SERVICE_REPO" --name "$ARTIFACT"
+
+The two-minute retrieval target is pending live validation.
+
+### Exception governance
+
+The central security/.trivyignore file initially contains no
+approved exceptions. Each entry requires a preceding comment:
+
+    # date: YYYY-MM-DD | reason: Specific justification
+
+The validator rejects missing metadata, invalid dates, future
+dates, duplicate IDs and wildcard entries.
+
+GitHub rulesets for develop and main require one approving
+review and dismiss stale approvals after pushes.
+Ruleset bypass permissions and mandatory status-check
+enforcement remain to be confirmed.
+
+### Validation evidence
+
+- 45 automated tests passed.
+- Go image: zero critical findings; gate passed.
+- Debian image: 17 critical findings; gate blocked.
+- Database unavailable: scanner failed closed.
+- Go SBOM: three components.
+- Debian SBOM: 84 OS packages.
+- Warm-cache scans: Go 0.730s; Debian 1.099s.
+
+Live ECR publishing, GitOps safeguards, digest-based SBOM
+retrieval and GitHub Actions performance remain outstanding.
 
 ## Job isolation
 
@@ -361,12 +434,10 @@ The workflow separates building from publishing.
 The build job checks out the calling service repository
 and builds the container using Docker BuildKit.
 
-For publishing-eligible pushes to main, the completed
-image is saved and uploaded as a temporary GitHub
-Actions artifact.
-
-Pull request builds and template repository builds do
-not save or upload the image artifact.
+Every built image is saved locally before scanning.
+Only publishing-eligible builds upload the scanned image archive.
+Pull request and template builds generate scan reports and SBOMs
+without publishing the image.
 
 The publish job depends on the successful build job.
 
@@ -379,7 +450,7 @@ not rebuilt during the publish job.
 
 Temporary image artifacts expire after one day.
 
-The vulnerability scan gate must run in the build job
+The vulnerability scan gate runs in the build job
 before the image is uploaded for publishing.
 
 The publish job consumes the original image tag from

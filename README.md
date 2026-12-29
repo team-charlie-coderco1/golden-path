@@ -42,6 +42,33 @@ You build that paved road.
 
 ---
 
+## Container image security (CI-09)
+
+- Trivy scans every built service image before ECR publication.
+- CRITICAL findings block publishing and deployment.
+- HIGH and lower findings are reported but do not block.
+- Scanner failures and artifact integrity mismatches fail closed.
+- Successful builds generate a CycloneDX SBOM.
+- Published-image SBOMs are named using the registry digest.
+- Vulnerability exceptions require a date, reason and peer review.
+
+### Local validation — 29 December 2026
+
+| Measurement | Result |
+|---|---|
+| Go warm-cache scan | 0.730 seconds |
+| Go critical findings | 0 - PASS |
+| Debian critical findings | 17 - BLOCKED |
+| Vulnerability database unavailable | BLOCKED |
+| Go SBOM components | 3 |
+| Debian SBOM OS packages | 84 |
+| Automated regression tests | 45/45 passed |
+
+The local warm-cache scan meets the two-minute scan target.
+GitHub Actions scan overhead and live publishing remain to be verified.
+
+See [container build and push documentation](docs/build-and-push.md).
+
 ## The rules
 
 - 4 weeks, a team of 5, **$200 of AWS** per team
