@@ -1,10 +1,10 @@
 # Start here
 
-Read the [README](README.md) first. It is the brief.
+Read the [project brief](BRIEF.md) first, then see the [platform overview](README.md).
 
 ## Before your first standup
 
-- [ ] Everyone has read the README end to end
+- [ ] Everyone has read the [project brief](BRIEF.md) end to end
 - [ ] Your team lead has created a **GitHub organisation** for the team and invited everyone, plus the CoderCo accounts listed in the Info Pack
 - [ ] Everyone has AWS access through **SSO**, not access keys
 - [ ] **AWS budget alerts** are set and sent to your team channel. Alerts don't stop spend: only tearing down does
