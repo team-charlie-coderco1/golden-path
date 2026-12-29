@@ -42,19 +42,22 @@ name=$(field "Service name"); squad=$(field "Squad"); lang=$(field "Language")
 workload=$(field "Workload type"); aws_needs=$(field "AWS needs")
 author=$(jq -r '.user.login' <<<"$ISSUE_JSON")
 
-if [ "$workload" != "Web service" ]; then reply "Stopped: only web services are supported. Nothing was created."; exit 1; fi
+if [ "$workload" != "Web service" ] && [ "$workload" != "Worker" ]; then reply "Stopped: only web services and workers are supported. Nothing was created."; exit 1; fi
 if [ "$lang" != "Go" ] && [ "$lang" != "Python" ]; then reply "Stopped: only Go and Python are supported. Nothing was created."; exit 1; fi
 
 note=""
 if [ "$aws_needs" = "S3 bucket" ] || [ "$aws_needs" = "SQS queue" ]; then
   thing=bucket; [ "$aws_needs" = "SQS queue" ] && thing=queue
   if [ "${TERRAFORM_PRS:-}" = 1 ]; then
-    note="Terraform pull requests for the $thing (dev and prod) will be opened for review. Nothing is created in AWS until they reach main."
+    note="Terraform pull requests for the $thing (dev and prod) and the image repository will be opened for review. Nothing is created in AWS until they reach main."
   else
     note="AWS resources are not created yet, so this request only creates the service."
   fi
 fi
+if [ -z "$note" ] && [ "${TERRAFORM_PRS:-}" = 1 ]; then
+  note="A Terraform pull request for the image repository and publish role will be opened for review. Nothing is created in AWS until it reaches main."
+fi
 reply "Request read: service \`$(show "$name")\`, squad \`$(show "$squad")\`, owner @$(show "$author"), AWS needs: $(show "${aws_needs:-none}"). $note"
 
-export SERVICE_NAME="$name" TEAM="$squad" OWNER="$author" AWS_NEEDS="$aws_needs" LANGUAGE="$lang"
+export SERVICE_NAME="$name" TEAM="$squad" OWNER="$author" AWS_NEEDS="$aws_needs" LANGUAGE="$lang" WORKLOAD="$workload"
 exec bash scripts/front-door.sh
