@@ -44,10 +44,16 @@ data "aws_iam_policy_document" "trust" {
       values   = ["sts.amazonaws.com"]
     }
 
+    # This organisation puts the owner and repository IDs in the login subject, so accept both forms.
+    # The repository ID is not known when the Terraform pull request is made, so it is a wildcard.
+    # Only one repository can have this name in the organisation.
     condition {
-      test     = "StringEquals"
+      test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_org}/${local.github_repo}:ref:refs/heads/main"]
+      values = [
+        "repo:${var.github_org}/${local.github_repo}:ref:refs/heads/main",
+        "repo:${var.github_org}@${var.github_org_id}/${local.github_repo}@*:ref:refs/heads/main"
+      ]
     }
   }
 }
