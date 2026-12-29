@@ -1,108 +1,227 @@
-# terraform/oidc
+# GitHub Actions and AWS authentication
 
-Lets GitHub Actions log in to our AWS account without any stored keys. It creates the trust between GitHub and AWS, and the two roles the pipeline uses: one that can only **plan**, and one that can **apply**.
+This directory manages the IAM roles and permissions that allow GitHub Actions to access AWS using OpenID Connect (OIDC).
 
-This is a **foundational** root. It is applied by a **person** using AWS SSO, never by the pipeline. The pipeline can't create its own login, and it must never be able to change what it is allowed to do.
+GitHub Actions obtains short-lived AWS credentials for each authorised workflow. No long-lived AWS access keys are stored in GitHub.
 
-**Status:** the trust policies in this code match the roles that are live in AWS today, and the pipeline login already works
+The OIDC configuration is managed separately from the platform. An engineer applies reviewed changes through AWS SSO so that the deployment pipeline cannot grant itself additional permissions through its normal Terraform apply process.
 
----
+## IAM roles
 
-## What this creates
-
-| Resource | Purpose |
+| Role | Purpose |
 |---|---|
-| GitHub OIDC provider | Tells AWS to trust tokens from `token.actions.githubusercontent.com` |
-| `team-charlie-terraform-plan` | Read-only role for pull requests |
-| `team-charlie-terraform-apply` | Role that applies changes after a merge to `main` |
-| State policies on both roles | What each role may do in the state bucket |
+| `team-charlie-terraform-plan` | Reads infrastructure and generates Terraform plans for pull requests |
+| `team-charlie-terraform-apply` | Applies reviewed infrastructure changes from main |
+| `team-charlie-terraform-destroy-plan` | Reads infrastructure and generates destruction plans |
+| `team-charlie-terraform-destroy` | Executes approved destruction plans |
+| `team-charlie-front-door` | Updates the Front Door onboarding ledger in DynamoDB |
 
-## Who can assume which role
+The CodeBuild bootstrap and teardown execution roles are managed in [codebuild.tf](../platform/codebuild.tf). These roles are assumed by AWS CodeBuild.
 
-The trust policy checks the GitHub token's `sub` (subject) claim. For this repo, GitHub puts the **owner ID and repo ID** in it, so that is the format we use. The code builds it once from `local.github_subject`.
+## Trust policies
 
-| Role | Only trusts | In plain words |
-|---|---|---|
-| Plan | `repo:yassinsuleiman@211730651/golden-path@1478510907:pull_request` | A workflow running on a pull request in this repo |
-| Apply | `repo:yassinsuleiman@211730651/golden-path@1478510907:ref:refs/heads/main` | A workflow running on `main` in this repo |
+The GitHub OIDC provider uses the audience `sts.amazonaws.com`.
 
-**Do not switch to the plain format** (`repo:yassinsuleiman/golden-path:...`). It does not match what GitHub sends for this repo, and the pipeline would lose access to both roles. We checked this against the live roles, and the "Verify Terraform Plan Role" check passes against the ID format. The IDs are not secret.
+The trust policies use the following repository identity.
 
-A branch, a fork or another repo cannot assume the apply role. Once branch protection and the apply environment are set, a merge also needs a second person's approval.
+```text
+repo:team-charlie-coderco1@368237600/golden-path@1478510907
+```
 
-**Which branch applies.** The plan role's `sub` is the same for a pull request into any branch. The apply role only trusts `main`, so nothing applies after a merge into `develop`. Infrastructure changes when the change reaches `main`.
+The organisation and repository IDs form part of the subject GitHub supplies to AWS.
 
-## What each role can do
+Each role restricts which GitHub context can assume it.
 
-| | Plan role | Apply role |
-|---|---|---|
-| Read AWS | yes (`ReadOnlyAccess`) | yes |
-| Read state | yes | yes |
-| Write state (`platform/` and `services/`) | **no** | yes |
-| Take and release state locks (`.tflock`) | yes | yes |
-| Build the VPC and cluster | no | not yet.|
+| Role | Required subject suffix |
+|---|---|
+| Terraform plan | `:pull_request` |
+| Terraform apply | `:ref:refs/heads/main` |
+| Terraform destroy plan | `:ref:refs/heads/main` |
+| Terraform destroy | `:environment:destroy-platform` |
+| Front Door | `:ref:refs/heads/main` |
 
-The plan role runs code from a PR that nobody has reviewed yet, so it can never change real state. It can only lock.
+A merge into `develop` does not authorise a platform apply.
 
-The state policies match on `*.tfstate` patterns, so a new service needs no policy change. Locks (`.tflock` files) don't match those patterns, which is why the plan role can still lock.
+The destroy execution role trusts the protected GitHub environment. The workflow also checks the branch and requires confirmation before destruction.
 
-## State
+Keep the repository identity and subject conditions exact. Changes to the organisation, repository or GitHub environment must be checked against the trust policies.
 
-- Bucket: `golden-path-state-673664038538` (created by `terraform/bootstrap`)
-- Key: `oidc/terraform.tfstate`
-- Locking: S3 lock file (`use_lockfile = true`)
+## Permissions
+
+### Terraform plan
+
+The plan role uses AWS ReadOnlyAccess alongside permissions for Terraform state and lock files.
+
+ReadOnlyAccess is broad and should be reviewed when narrowing the permissions required for planning.
+
+### Terraform apply
+
+The apply role provisions platform infrastructure, manages approved IAM roles and policies, and starts the CodeBuild bootstrap project.
+
+The permissions required for CodeBuild are defined separately so they can be reviewed alongside changes to the bootstrap and teardown projects.
+
+### Terraform destroy
+
+Planning and execution use separate roles. The planning role discovers resources while the execution role has the permissions needed to remove approved platform resources.
+
+The destruction workflow uses CodeBuild to clean up Kubernetes resources before removing the cluster.
+
+### Front Door
+
+The Front Door role has permission to update the onboarding ledger in DynamoDB. The ledger records progress and allows interrupted onboarding requests to resume.
+
+## Service permissions boundary
+
+Service workload roles must use the `linkly-service-permissions-boundary` managed policy.
+
+The boundary limits the maximum permissions available to service roles to the approved S3 and SQS operations and resource patterns.
+
+Each service still needs its own IAM policy granting access to the resources it uses.
+
+The apply role also has guardrails to prevent service roles from being created without the required boundary or having the boundary removed or replaced without authorisation.
+
+Platform components such as the EBS CSI controller have dedicated permissions for their own responsibilities.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `main.tf` | Versions, backend, provider and default tags, the OIDC provider, both roles and their policies, outputs |
-| `.terraform.lock.hcl` | Locks the provider version. Commit it |
+| [main.tf](main.tf) | OIDC provider, repository identity, plan and apply roles, state access |
+| [apply-permissions.tf](apply-permissions.tf) | Infrastructure provisioning permissions |
+| [destroy-permissions.tf](destroy-permissions.tf) | Destruction roles, discovery and execution permissions |
+| [codebuild-permissions.tf](codebuild-permissions.tf) | Permissions for managing and running CodeBuild projects |
+| [service-permissions-boundary.tf](service-permissions-boundary.tf) | Service workload boundary and apply role guardrails |
+| [front-door.tf](front-door.tf) | Front Door authentication and ledger access |
 
-There is no `variables.tf`. The values are fixed in the code on purpose, so the pipeline can't be pointed at something else with a variable.
+## Terraform state
 
-## Outputs
-
-| Output | Used by |
+| Setting | Value |
 |---|---|
-| `plan_role_arn` | The plan workflow (CI-03) |
-| `apply_role_arn` | The apply workflow (CI-04) |
-| `oidc_provider_arn` | Roots that need to refer to the provider (none yet) |
+| Bucket | `golden-path-state-673664038538` |
+| Key | `oidc/terraform.tfstate` |
+| Region | `eu-west-2` |
+| Encryption | Enabled |
+| S3 state locking | Enabled |
 
-## Running it
+The OIDC state is independent of the platform state and survives platform destruction.
+
+The deployment roles use state and lock file patterns for platform and service infrastructure. Adding a service does not require a separate state key entry in the OIDC configuration.
+
+## Making changes
+
+Changes to this directory require independent review before they are applied.
+
+Authenticate with AWS SSO and confirm that you are using the Team Charlie account.
 
 ```bash
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 export AWS_PROFILE=team-charlie
+export AWS_REGION=eu-west-2
+
 aws sso login --profile team-charlie
 
+aws sts get-caller-identity
+```
+
+The expected AWS account is `673664038538`.
+
+From the repository root, initialise and validate the configuration.
+
+```bash
 cd terraform/oidc
-terraform init -reconfigure     # use -reconfigure, NOT -migrate-state
+
+terraform fmt -check
+
+terraform init \
+  -reconfigure \
+  -input=false \
+  -lockfile=readonly
+
+terraform validate
+```
+
+Generate a saved plan outside the repository.
+
+```bash
+umask 077
+
+PLAN_DIR=$(mktemp -d)
+
+terraform plan \
+  -out="$PLAN_DIR/oidc.tfplan"
+
+terraform show -no-color "$PLAN_DIR/oidc.tfplan"
+
+shasum -a 256 "$PLAN_DIR/oidc.tfplan"
+```
+
+Review the proposed changes with another engineer. Include the relevant plan changes and SHA256 checksum in the pull request, taking care to remove any sensitive information.
+
+Before applying, confirm the AWS account and compare the saved plan checksum with the reviewed checksum.
+
+Only apply the exact plan that was approved.
+
+```bash
+terraform apply "$PLAN_DIR/oidc.tfplan"
+```
+
+Run a further plan to confirm there are no outstanding changes.
+
+```bash
 terraform plan
 ```
 
-Only apply if you have changed this folder and a second person has reviewed the plan. Look for `destroy` lines before you apply. A wrong trust policy can lock the pipeline out.
+If Terraform reports that the saved plan is stale, generate a new plan and have it reviewed again.
 
-## Checking the trust
+Apply any required OIDC changes before deploying platform changes that depend on the new permissions.
 
-The `verify-oidc.yml` workflow logs in with a real GitHub token: it assumes the plan role on a pull request and the apply role on `main`, and checks that a pull request cannot assume the apply role. To see the live trust policies:
+## Checking the trust policies
+
+The [Verify AWS OIDC workflow](../../.github/workflows/verify-oidc.yml) checks GitHub authentication against the configured AWS roles.
+
+To inspect a live trust policy:
 
 ```bash
-aws iam get-role --role-name team-charlie-terraform-plan --query Role.AssumeRolePolicyDocument
-aws iam get-role --role-name team-charlie-terraform-apply --query Role.AssumeRolePolicyDocument
+aws iam get-role \
+  --role-name team-charlie-terraform-plan \
+  --query 'Role.AssumeRolePolicyDocument'
 ```
 
-## Rules for this folder
+To inspect the policies attached to the apply role:
 
-1. A person applies this root, never the pipeline.
-2. Two people review every change. A trust-policy mistake either blocks the pipeline or lets the wrong code in.
-3. Never use `AdministratorAccess` or `*` on `*` for the apply role. SEC-05 lists the exact actions.
-4. No access keys anywhere. If a step seems to need one, stop and ask.
-5. Keep the `sub` values exact. Don't widen them to `repo:yassinsuleiman/*`.
-6. Never apply a change to a trust policy until you have checked what GitHub sends. A wrong `sub` locks the pipeline out, and only a person with SSO can fix it.
+```bash
+aws iam list-attached-role-policies \
+  --role-name team-charlie-terraform-apply
 
-## Known gaps
+aws iam list-role-policies \
+  --role-name team-charlie-terraform-apply
+```
 
-- **GitHub environments:** if a job uses a GitHub environment, its `sub` becomes `repo:yassinsuleiman@211730651/golden-path@1478510907:environment:<name>`, which neither role trusts. Decide how the apply job is approved before adding an environment.
-- **`ReadOnlyAccess` is broad:** it also lets the plan role read the other files in the state bucket. Narrow it later.
-- **`verify-oidc.yml` path filter:** it still watches `terraform/modules/oidc/**`, but the code now lives in `terraform/oidc/`. Update it so a change here triggers the check.
+When investigating a permission failure, identify the role that made the request and the AWS action that was denied. Check CloudTrail and the relevant policy before changing permissions.
+
+## Outputs
+
+| Output | Description |
+|---|---|
+| `oidc_provider_arn` | GitHub OIDC provider ARN |
+| `plan_role_arn` | Terraform plan role ARN |
+| `apply_role_arn` | Terraform apply role ARN |
+| `destroy_plan_role_arn` | Terraform destroy planning role ARN |
+| `destroy_role_arn` | Terraform destroy execution role ARN |
+| `service_permissions_boundary_arn` | Service workload permissions boundary ARN |
+
+## Security requirements
+
+- Use AWS SSO for manual administration.
+- Keep long-lived AWS credentials out of GitHub and the repository.
+- Require independent review of IAM and trust policy changes.
+- Keep Terraform planning, deployment and destruction permissions separate.
+- Never grant AdministratorAccess to the deployment roles.
+- Keep saved Terraform plans and local state files out of Git.
+- Keep the provider lock file under version control.
+
+## Related documentation
+
+- [Platform infrastructure](../platform/README.md)
+- [Deployment pipelines](../../docs/pipelines.md)
+- [Teardown procedure](../../docs/teardown.md)
+- [Infrastructure decisions](../../docs/decisions.md)

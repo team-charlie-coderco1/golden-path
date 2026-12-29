@@ -1,141 +1,256 @@
-# terraform/platform
+# Platform infrastructure
 
-The shared infrastructure that every Linkly service runs on: the network (VPC), the EKS cluster, the IAM roles, and the Pod Identity setup.
+This directory contains the Terraform configuration for the shared Linkly platform in AWS.
 
-**Who applies it:** the pipeline, never a person. A person opens a PR, the pipeline posts the plan, a second person approves, and the pipeline applies on merge.
+Infrastructure changes are reviewed through pull requests and deployed through GitHub Actions. The platform can be rebuilt and destroyed through the deployment workflows.
 
-**Status:** applied through the pipeline and rebuilt after each teardown.
+## Infrastructure
 
----
+| Component | Purpose |
+|---|---|
+| VPC | Public and private networking across three availability zones |
+| NAT gateway | Outbound internet access for private workloads |
+| EKS | Managed Kubernetes control plane |
+| Managed node group | Worker nodes for platform and service workloads |
+| IAM roles | AWS permissions for infrastructure and platform components |
+| EKS Pod Identity | AWS access for Kubernetes service accounts |
+| EBS CSI driver | Persistent storage for Prometheus and Grafana |
+| CodeBuild bootstrap | Kubernetes and Argo CD installation |
+| CodeBuild teardown | Kubernetes resource removal before infrastructure destruction |
+| CloudWatch | Bootstrap and teardown logs |
 
-## What this creates
+## Configuration
 
-| Part | Module | What you get |
-|---|---|---|
-| Network | `../modules/vpc` | One VPC, 3 public and 3 private subnets across 3 AZs, an internet gateway, and a NAT gateway for outbound traffic |
-| IAM | `../modules/iam` | Cluster role and node role (including the VPC CNI policy) |
-| Cluster | `../modules/eks` | EKS cluster, managed node group, the Pod Identity agent add-on, and admin access entries |
-| Pod Identity | `../modules/pod-identity` | A reusable role for a service account, inside a permissions boundary |
+| Setting | Value |
+|---|---|
+| AWS account | `673664038538` |
+| Region | `eu-west-2` |
+| Cluster name | `linkly-platform` |
+| Kubernetes version | `1.37` |
+| VPC CIDR | `10.0.0.0/16` |
+| Availability zones | `eu-west-2a`, `eu-west-2b`, `eu-west-2c` |
+| Instance type | `t3.medium` |
+| Capacity type | `ON_DEMAND` |
+| Minimum nodes | 1 |
+| Desired nodes | 2 |
+| Maximum nodes | 3 |
 
-The modules have no state of their own. This folder is the only place their state lives.
+The shared configuration is defined in [terraform.tfvars](terraform.tfvars).
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `provider.tf` | Terraform and provider versions, the S3 backend, default tags, the allowed account |
-| `main.tf` | Calls the four modules and connects them |
-| `variables.tf` | Every input and what it means, including the mandatory tags |
-| `terraform.tfvars` | The values for this deployment (committed, no secrets) |
-| `local.auto.tfvars` | **Not committed** (ignored by `.gitignore`). Holds `public_access_cidrs`. Create it yourself, see "API access" below |
-| `outputs.tf` | Values other things need (cluster name, endpoint, subnet and VPC IDs) |
-| `.terraform.lock.hcl` | Locks the provider versions. Commit it |
+| [main.tf](main.tf) | Networking, EKS, IAM and Pod Identity |
+| [provider.tf](provider.tf) | AWS provider and remote state |
+| [variables.tf](variables.tf) | Input variables and validation |
+| [terraform.tfvars](terraform.tfvars) | Platform configuration |
+| [outputs.tf](outputs.tf) | Cluster and networking outputs |
+| [ebs-csi.tf](ebs-csi.tf) | EBS CSI managed add-on and controller permissions |
+| [codebuild.tf](codebuild.tf) | Bootstrap and teardown projects, networking and permissions |
 
-## Versions
+## Requirements
 
-- Terraform `>= 1.15.0`
-- AWS provider `~> 6.75.0`. The lock file pins the exact version, so everyone gets the same one.
+- Terraform 1.15.0 or later
+- AWS provider compatible with `~> 6.75.0`
+- AWS CLI and an authorised AWS SSO session
+- kubectl for cluster verification
+- Existing Terraform state bucket and GitHub OIDC roles
 
-These match `bootstrap` and `oidc`. Change all three together, never one.
+## Remote state
 
-## State
+Terraform state is stored in S3 with encryption and native S3 state locking enabled.
 
-- Bucket: `golden-path-state-673664038538` (created by `terraform/bootstrap`)
-- Key: `platform/terraform.tfstate`
-- Locking: S3 lock file (`use_lockfile = true`). There is no DynamoDB table.
-- Dev and prod share this one cluster, so there is one state key and no `dev/` or `prod/` folder here.
+| Setting | Value |
+|---|---|
+| Bucket | `golden-path-state-673664038538` |
+| Key | `platform/terraform.tfstate` |
+| Region | `eu-west-2` |
 
-## Tags
+The state bucket is managed separately by the [bootstrap configuration](../bootstrap/README.md) and survives platform teardown.
 
-Every resource gets four tags from the `default_tags` variable: `Team`, `Service`, `Environment` and `CostCentre`. The current values are `platform`, `platform`, `shared` and `engineering`.
+Each Terraform root has its own state.
 
-**Where the values live.** Each root (`bootstrap`, `oidc`, `platform`) defines the tags once, in its own provider settings, with identical values. They can't share one definition, because each root is a separate Terraform project with its own state. The modules never hard-code a tag: they get them from the root's provider.
+## Resource tagging
 
-**Keeping them in step.**
-- If you change a value, change it in all three roots in the same PR.
-- A validation rule stops a plan if any of the four is empty.
+The AWS provider applies the following default tags.
 
-See `docs/TAGGING.md` for what each tag means and who owns it.
+| Tag | Value |
+|---|---|
+| Team | platform |
+| Service | platform |
+| Environment | shared |
+| CostCentre | engineering |
 
-## API access (who can reach the Kubernetes API)
+Keep these values consistent across the Terraform roots. See [TAGGING.md](../../docs/TAGGING.md) for the tagging requirements.
 
-The cluster's API endpoint is public, but only the addresses in `public_access_cidrs` can reach it. `0.0.0.0/0` is blocked by a validation rule, so a plan fails if anyone tries it.
+## Cluster access
 
-**The list is not in Git.** It holds personal addresses, so it is supplied from outside the repo:
+The EKS API has public and private access enabled.
 
-- **Locally:** from `terraform/platform/local.auto.tfvars`. Terraform loads it automatically, and `.gitignore` keeps it out of Git.
-- **In the pipeline:** from the `PUBLIC_ACCESS_CIDRS` GitHub secret, passed as `TF_VAR_public_access_cidrs`.
+Public access is restricted to approved IP addresses. GitHub Actions receives the authorised CIDR list through the `PUBLIC_ACCESS_CIDRS` repository secret.
 
-Both must list the same addresses, or a local plan shows a change to the setting.
+For local planning, supply the complete approved list in `terraform/platform/local.auto.tfvars`.
 
-**Set it up (first time):**
-
-```bash
-curl -4 https://checkip.amazonaws.com      # your public IPv4 address
-
-cat > terraform/platform/local.auto.tfvars <<'EOF'
-public_access_cidrs = ["<your-ip>/32"]
-EOF
-
-git status --short     # local.auto.tfvars must NOT appear
+```hcl
+public_access_cidrs = ["<approved-public-ip>/32"]
 ```
 
-**Add a teammate:**
+This file is excluded from Git. Personal IP addresses must remain outside the repository.
 
-1. They run `curl -4 https://checkip.amazonaws.com` and send you the result privately (not in a PR or channel).
-2. Add `"<their-ip>/32"` to the shared list, update the `PUBLIC_ACCESS_CIDRS` secret, and re-run the apply.
-3. Everyone updates their own `local.auto.tfvars`.
+Cluster administrators are configured through `admin_principal_arns`. Use the full IAM role ARN, including the AWS Identity Centre role path where applicable.
 
-If `kubectl` suddenly times out, your home address has probably changed. Check it with the same `curl` command and update the list.
-
-Only people who need `kubectl` should be on the list. Deploys go through Argo CD from Git, so most developers never need the API. How the pipeline itself reaches the API is still open (SEC-08).
-
-## Running it
-
-Everything below is for **plan only** on your laptop. Do not apply from here.
+To connect to a running cluster:
 
 ```bash
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 export AWS_PROFILE=team-charlie
+export AWS_REGION=eu-west-2
+
 aws sso login --profile team-charlie
 
-cd terraform/platform
-terraform init -reconfigure   # use -reconfigure, NOT -migrate-state
-terraform validate
-terraform plan
+aws sts get-caller-identity
+
+aws eks update-kubeconfig \
+  --region eu-west-2 \
+  --name linkly-platform
+
+kubectl get nodes
+kubectl get namespaces
 ```
 
-You need `local.auto.tfvars` first (see "API access"), or the plan stops and asks for `public_access_cidrs`.
+Your public IP must be authorised and your IAM principal must have the appropriate EKS access entry.
 
-Expected result today: `Plan: 38 to add, 0 to change, 0 to destroy.`
+## Deployment
 
-If the number is different, one of your `terraform.tfvars` values doesn't match what the team agreed. Check it before you go further.
+1. Create a feature branch from `develop`.
+2. Open a pull request into `develop`.
+3. Review the Terraform plan and validation results.
+4. Obtain approval and merge.
+5. Promote `develop` to `main` through a reviewed pull request.
+6. Terraform Apply uses the approved saved plan.
+7. CodeBuild bootstraps Kubernetes and Argo CD inside the VPC.
 
-## Main inputs
+The deployment process is documented in [pipelines.md](../../docs/pipelines.md).
 
-These are the variables you are most likely to edit. Defaults for everything else are in `variables.tf`.
+## Kubernetes bootstrap
 
-| Variable | What it does |
+GitHub-hosted runners use changing public IP addresses, which makes direct access to the restricted EKS API unsuitable for automated deployment.
+
+The `linkly-platform-bootstrap` CodeBuild project runs inside the private subnets and connects to the EKS API over HTTPS.
+
+The project runs [bootstrap-argocd.sh](../../scripts/bootstrap-argocd.sh) to:
+
+- Configure Kubernetes access.
+- Install Argo CD.
+- Configure Kubernetes permissions for teardown.
+- Prepare Grafana administrator credentials.
+- Retrieve the GitOps deploy key from Systems Manager Parameter Store.
+- Register the GitOps repository.
+- Create the root Argo CD Application.
+- Verify platform application synchronisation and health.
+
+The apply workflow allows up to three attempts for the specific CodeBuild network interface authorisation failure caused by IAM propagation delays. Retries are separated by 30 and 60 seconds.
+
+Other build failures require investigation.
+
+Argo CD manages the platform applications and service deployments from the [GitOps repository](https://github.com/team-charlie-coderco1/golden-path-gitops).
+
+To check deployment progress:
+
+```bash
+kubectl get applications -n argocd
+
+kubectl get applicationsets -n argocd
+
+kubectl get pods -A
+
+aws logs tail /aws/codebuild/linkly-platform-bootstrap \
+  --since 15m \
+  --follow
+```
+
+## Monitoring storage
+
+The EBS CSI driver is installed as an EKS managed add-on with a dedicated controller IAM role using Pod Identity.
+
+The GitOps repository manages the encrypted `monitoring-gp3` StorageClass and persistent volume claims.
+
+| Component | Storage |
 |---|---|
-| `cluster_name` | Must be `linkly-platform`. Do not change it (see the note below the table) |
-| `admin_principal_arns` | Who gets cluster admin. Use the SSO role ARN **without** the `aws-reserved/sso.amazonaws.com/eu-west-2/` part |
-| `public_access_cidrs` | Who can reach the Kubernetes API from the internet. Marked sensitive, kept out of Git, and `0.0.0.0/0` is blocked. See "API access" |
-| `instance_types`, `capacity_type`, `desired_size`, `min_size`, `max_size` | Node size, on-demand or spot, and how many. These drive most of the bill |
-| `cluster_version` | Kubernetes version. Check that it is still in standard support before you change it |
-| `default_tags` | The four mandatory tags. All four must be non-empty |
+| Prometheus | 10 GiB gp3 |
+| Grafana | 5 GiB gp3 |
 
-> **Do not change `cluster_name`.** It must be `linkly-platform`. It names the cluster, the node group and the IAM roles.
-> The Pod Identity trust policy only lets roles be assumed from this cluster name.
-> Changing it makes Terraform destroy and recreate the cluster and its roles.
+The StorageClass uses the `Delete` reclaim policy.
 
-## Rules for this folder
+To inspect storage provisioning:
 
-1. Never `terraform apply` from a laptop. Open a PR.
-2. Keep PRs small. Don't mix a `terraform.tfvars` change with unrelated work.
-3. No secrets in any file here. The pipeline logs in with OIDC, so there are no keys to store.
-4. Tag values live in `default_tags` only. Don't hard-code a tag in a module.
-5. Never commit `local.auto.tfvars` or put anyone's IP address in a committed file.
+```bash
+kubectl get storageclass
+
+kubectl get pvc -n monitoring
+
+kubectl get pv
+```
+
+The storage decision, costs and trade-offs are documented in [decisions.md](../../docs/decisions.md).
+
+## Local validation
+
+Run these commands from the repository root to validate the configuration without connecting to the remote backend.
+
+```bash
+terraform -chdir=terraform/platform fmt -check
+
+terraform -chdir=terraform/platform init \
+  -backend=false \
+  -input=false \
+  -lockfile=readonly
+
+terraform -chdir=terraform/platform validate
+```
+
+Platform applies and destroys are handled through the reviewed workflows.
+
+## Outputs
+
+| Output | Description |
+|---|---|
+| `cluster_name` | EKS cluster name |
+| `cluster_endpoint` | Kubernetes API endpoint |
+| `cluster_arn` | EKS cluster ARN |
+| `vpc_id` | Platform VPC ID |
+| `public_subnet_ids` | Public subnet IDs |
+| `private_subnet_ids` | Private subnet IDs |
 
 ## Teardown
 
-The teardown script and verify script are not built yet. Until both exist, nothing here should be applied.
+Terraform Destroy is triggered manually from `main` and requires independent approval through the `destroy-platform` environment.
+
+The `linkly-platform-teardown` CodeBuild project removes Kubernetes resources before Terraform destroys the underlying infrastructure.
+
+This allows Kubernetes controllers to release load balancers and persistent volumes while the cluster is still available.
+
+To monitor Kubernetes teardown:
+
+```bash
+aws logs tail /aws/codebuild/linkly-platform-teardown \
+  --since 15m \
+  --follow
+```
+
+Once destruction has completed, run the verification script from the repository root.
+
+```bash
+bash scripts/verify-clean.sh
+```
+
+The Terraform state bucket, OIDC infrastructure and other deliberately persistent resources are managed separately.
+
+## Related documentation
+
+- [Platform setup](../../docs/README.md)
+- [GitHub OIDC authentication](../oidc/README.md)
+- [Deployment pipelines](../../docs/pipelines.md)
+- [Infrastructure decisions](../../docs/decisions.md)
+- [Teardown procedure](../../docs/teardown.md)
+- [Cleanup verification](../../docs/verify-clean.md)

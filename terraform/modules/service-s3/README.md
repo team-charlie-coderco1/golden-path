@@ -73,15 +73,22 @@ named_policy_arns = {
 
 ## Validation
 
-From the repository root:
+The example service configuration combines the S3 and Pod Identity
+modules, including the service permissions boundary.
+
+Run the following commands from the repository root.
 
 ```bash
 terraform fmt -check -recursive terraform/modules/service-s3
-cd terraform/services/_example
-terraform init
-terraform validate
-terraform plan -var="bucket_name=linkly-svc-example-unique-suffix"
+
+terraform -chdir=terraform/services/_example init -backend=false
+
+terraform -chdir=terraform/services/_example validate
 ```
 
-The example validates the S3 module and Pod Identity integration
-without provisioning resources.
+These checks validate the Terraform configuration without provisioning
+AWS resources.
+
+Review the generated Terraform plan before deploying a service.
+Confirm that the IAM policy is scoped to the intended service and
+the workload role has the required permissions boundary.

@@ -24,6 +24,7 @@ Creates the IAM roles required by Amazon EKS and its managed node groups.
 | EKS cluster | `AmazonEKSClusterPolicy` |
 | Node group | `AmazonEKSWorkerNodePolicy` |
 | Node group | `AmazonEC2ContainerRegistryPullOnly` |
+| Node group | `AmazonEKS_CNI_Policy` |
 
 ## Inputs
 
@@ -38,3 +39,14 @@ Creates the IAM roles required by Amazon EKS and its managed node groups.
 |---|---|
 | `eks_cluster_role_arn` | ARN of the EKS cluster IAM role. |
 | `eks_node_group_role_arn` | ARN of the managed node group IAM role. |
+
+## Workload permissions
+
+The node role provides the permissions required by the worker nodes
+and VPC CNI.
+
+Applications requiring AWS access receive dedicated IAM roles through
+the [Pod Identity module](../pod-identity/README.md).
+
+GitHub Actions roles are managed separately in the
+[OIDC configuration](../../oidc/README.md).

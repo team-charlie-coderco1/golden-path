@@ -8,7 +8,7 @@ This is a **module**. It has no state of its own. A service root (`terraform/ser
 
 | Resource | Setting | Why |
 |---|---|---|
-| `aws_ecr_repository` | Immutable tags | A tag can never point to a different image, so what we scanned is what we deploy |
+| `aws_ecr_repository` | Immutable tags | Existing image tags cannot be overwritten |
 | | Scan on push | Every image is checked for known vulnerabilities when it is pushed |
 | | AES256 encryption | Images are encrypted at rest, with no extra cost |
 | `aws_ecr_lifecycle_policy` | Keep the last N images | Old images are deleted, so storage doesn't grow without limit |
@@ -19,7 +19,6 @@ This is a **module**. It has no state of its own. A service root (`terraform/ser
 module "ecr" {
   source          = "../../modules/ecr"
   repository_name = "orders"
-  # max_image_count = 10   # optional
 }
 ```
 
@@ -51,27 +50,26 @@ For that reason, **never add a `provider "aws"` block to this module.** A module
 
 These match the roots and the other modules. Change them together.
 
-## Testing it
+## Validation
 
-`examples/basic` is a small caller you can plan, and apply once if you need to check the tags. It is not used by any real root.
-
-```bash
-cd terraform/modules/ecr/examples/basic
-terraform init
-terraform plan
-```
-
-The plan should show `IMMUTABLE`, `scan_on_push = true`, `AES256` and the lifecycle policy.
-
-To check the tags on a real repository:
+Run the following commands from the repository root.
 
 ```bash
-ARN=$(aws ecr describe-repositories --repository-names <name> \
-  --region eu-west-2 --query 'repositories[0].repositoryArn' --output text)
-aws ecr list-tags-for-resource --resource-arn "$ARN" --region eu-west-2
+terraform fmt -check terraform/modules/ecr
+
+terraform -chdir=terraform/modules/ecr init -backend=false
+
+terraform -chdir=terraform/modules/ecr validate
 ```
 
-If you apply the example, destroy it straight away and confirm that nothing is left. Don't commit its `.terraform` folder, lock file or state.
+When reviewing a service plan, confirm that tag immutability,
+scan on push, AES256 encryption and the lifecycle policy are configured.
+
+After deployment, inspect the repository configuration.
+
+```bash
+aws ecr describe-repositories --region eu-west-2
+```
 
 ## Rules
 

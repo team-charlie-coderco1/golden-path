@@ -26,7 +26,7 @@
 #
 # Inputs (environment): SERVICE_NAME, TEAM, OWNER, GH_TOKEN
 # Optional: RUN_ID (default: GITHUB_RUN_ID)
-#   FAIL_AFTER=repo|repo-name|branch|dev-file|folder|terraform-dev   (test hook: stop with an error after that step)
+#   FAIL_AFTER=repo|repo-name|branch|dev-file|folder|terraform-shared|terraform-dev   (test hook: stop with an error after that step)
 #   CREATE_REPO=1, LANGUAGE (Go or Python), TEMPLATE_REPO (Go template, default service-template-go),
 #   TEMPLATE_REPO_PYTHON (default golden-path-python-template), REPO_TOKEN, NEW_REPO_PRIVATE=true|false
 #   TERRAFORM_PRS=1, AWS_NEEDS ("S3 bucket" or "SQS queue"), PLATFORM_REPO (default GITHUB_REPOSITORY),
@@ -49,6 +49,9 @@ RUN_ID="${RUN_ID:-${GITHUB_RUN_ID:-manual-$$}}"
 FAIL_AFTER="${FAIL_AFTER:-}"
 ISSUE_NUMBER="${ISSUE_NUMBER:-}"
 BRANCH="front-door/$SERVICE"
+
+# Workload: "Web service" (default) or "Worker" (no address, no probes; runs in the background).
+WORKLOAD="${WORKLOAD:-Web service}"
 
 # FD-03: repository from the template.
 CREATE_REPO="${CREATE_REPO:-}"
@@ -139,7 +142,9 @@ finish() {
     [ -n "${REPO_URL:-}" ] && extra="$extra Repository: $REPO_URL."
     for u in "${TF_PR_URLS[@]:-}"; do [ -n "$u" ] && extra="$extra Terraform pull request: $u."; done
     local total=$(( $(date +%s) - RUN_START ))
-    notify "Done. Pull request: ${PR_URL:-unknown}.$extra Once the pull request is merged and Argo has synced, the service will answer at https://$SERVICE-dev.$SERVICE_DOMAIN and https://$SERVICE-prod.$SERVICE_DOMAIN. Total run time: ${total} s."
+    local where="the service will answer at https://$SERVICE-dev.$SERVICE_DOMAIN and https://$SERVICE-prod.$SERVICE_DOMAIN"
+    [ "$WORKLOAD" = "Worker" ] && where="the worker will run in the dev and prod namespaces (it has no web address)"
+    notify "Done. Pull request: ${PR_URL:-unknown}.$extra Once the pull request is merged and Argo has synced, $where. Total run time: ${total} s."
   elif [ "$FINAL" = "failed" ]; then notify "The run stopped. Fix the cause and run it again: steps that are already done are skipped."
   else notify "Finished: $FINAL"; fi
   rm -rf "$TMP"
@@ -299,6 +304,24 @@ step_branch() {
 }
 
 values_file() {  # values_file <dev|prod>
+  if [ "$WORKLOAD" = "Worker" ]; then
+    cat <<YAML
+# Created by the front door. A worker has no web address and no health-check path.
+# The image below is a placeholder (traefik/whoami) so the pod runs straight away. The service's
+# own build replaces it by changing image.repository, image.tag and image.digest in a PR.
+workload: worker
+team: $TEAM
+owner: $OWNER
+environment: $1
+image:
+  repository: $PLACEHOLDER_REPOSITORY
+  tag: $PLACEHOLDER_TAG
+  digest: $PLACEHOLDER_DIGEST
+env:
+  WHOAMI_PORT_NUMBER: "8080"
+YAML
+    return
+  fi
   cat <<YAML
 # Created by the front door. The image below is a placeholder (traefik/whoami) so the
 # service is live straight away. The service's own build replaces it by changing
@@ -351,7 +374,7 @@ step_pull_request() {
   if [ "$(jq 'length' <<<"$RESP")" -gt 0 ]; then
     PR_URL=$(jq -r '.[0].html_url' <<<"$RESP"); result="reused open PR"; reused=1
   else
-    local body="Added by the front door for \`$SERVICE\` (team: $TEAM, owner: $OWNER).
+    local body="Added by the front door for \`$SERVICE\` (team: $TEAM, owner: $OWNER, workload: $WORKLOAD).
 
 This adds services/$SERVICE/dev/values.yaml and services/$SERVICE/prod/values.yaml.
 After merge, Argo CD deploys $SERVICE-dev and $SERVICE-prod.
@@ -385,9 +408,31 @@ tf_main() {  # tf_main <env>  (prints main.tf)
   printf '%s\n' "$out"
 }
 
+tf_main_shared() {  # the image repository example: only the module path needs fixing
+  local out
+  out=$(sed -E 's|"\.\./\.\./modules/|"../../../modules/|' "$EXAMPLE_ROOT/ecr/main.tf") || return 1
+  grep -q '"\.\./\.\./modules/' <<<"$out" && return 1
+  grep -q '"\.\./\.\./\.\./modules/service-ecr"' <<<"$out" || return 1
+  printf '%s\n' "$out"
+}
+
 tf_vars() {  # tf_vars <env>
+  if [ "$1" = shared ]; then
+    cat <<TFV
+# Created by the front door for $SERVICE (shared by dev and prod). No secrets here.
+service_name = "$SERVICE"
+
+default_tags = {
+  Team        = "$TEAM"
+  Service     = "$SERVICE"
+  Environment = "shared"
+  CostCentre  = "engineering"
+}
+TFV
+    return
+  fi
   local res="bucket_name = \"linkly-svc-$SERVICE-$1-$AWS_ACCOUNT_ID\""
-  [ "$AWS_NEEDS" = "SQS queue" ] && res="queue_name  = \"linkly-svc-$SERVICE-$1\""
+  [ "$AWS_NEEDS" = "SQS queue" ] && res="queue_name = \"linkly-svc-$SERVICE-$1\""
   cat <<TFV
 # Created by the front door for $SERVICE ($1). No secrets here.
 $res
@@ -405,6 +450,11 @@ step_terraform() {  # step_terraform <dev|prod>: one branch, four files and one 
   local env="$1" step="terraform-$1" t=$SECONDS
   local R="/repos/$PLATFORM_REPO" br="front-door/$SERVICE-tf-$env" dir="terraform/services/$SERVICE/$env"
   local created=0 made_files=0 pr
+  # "shared" is the image repository and publish role: one per service, for dev and prod.
+  local EXAMPLE_DIR="$EXAMPLE_DIR" TF_MARK="$TF_MARK" TF_KIND="$TF_KIND"
+  if [ "$env" = shared ]; then
+    EXAMPLE_DIR="$EXAMPLE_ROOT/ecr"; TF_MARK="modules/service-ecr"; TF_KIND="an image repository"
+  fi
 
   # Already on the base branch? Then it was done before. Leave it alone.
   api GET "$R/contents/$dir/main.tf?ref=$TF_BASE"
@@ -417,7 +467,8 @@ step_terraform() {  # step_terraform <dev|prod>: one branch, four files and one 
   esac
 
   local main_tf
-  main_tf=$(tf_main "$env") || die "$EXAMPLE_DIR/main.tf is not in the shape the front door expects. Nothing was created for $env."
+  if [ "$env" = shared ]; then main_tf=$(tf_main_shared); else main_tf=$(tf_main "$env"); fi
+  [ -n "$main_tf" ] || die "$EXAMPLE_DIR/main.tf is not in the shape the front door expects. Nothing was created for $env."
 
   api GET "$R/git/ref/heads/$br"
   case $CODE in
@@ -463,11 +514,19 @@ step_terraform() {  # step_terraform <dev|prod>: one branch, four files and one 
   else
     local res_line="Bucket: linkly-svc-$SERVICE-$env-$AWS_ACCOUNT_ID"
     [ "$AWS_NEEDS" = "SQS queue" ] && res_line="Queue: linkly-svc-$SERVICE-$env (dead-letter queue: linkly-svc-$SERVICE-$env-dlq)"
-    local body="Added by the front door for \`$SERVICE\` ($env): $TF_KIND and the role that lets the service use it.
+    local detail="Role: linkly-svc-$SERVICE-$env-role (inside the service permissions boundary)
+Namespace and service account: $env / $SERVICE-$env"
+    local intro="$TF_KIND and the role that lets the service use it"
+    if [ "$env" = shared ]; then
+      res_line="Image repository: linkly-svc-$SERVICE (tags cannot be changed, images are scanned on push)"
+      detail="Publish role: linkly-svc-$SERVICE-publish (inside the service permissions boundary).
+It can push to that one repository, and only from the main branch of the $SERVICE repository."
+      intro="$TF_KIND and the role that lets the service's build push images to it"
+    fi
+    local body="Added by the front door for \`$SERVICE\` ($env): $intro.
 
 $res_line
-Role: linkly-svc-$SERVICE-$env-role (inside the service permissions boundary)
-Namespace and service account: $env / $SERVICE-$env
+$detail
 
 The Terraform Services workflow posts the plan on this PR. Read it before you approve.
 Nothing is created in AWS until this reaches main: the apply runs on a push to main."
@@ -487,6 +546,7 @@ step_folder
 step_pull_request
 
 if [ "$TERRAFORM_PRS" = 1 ]; then
+  step_terraform shared   # every service needs somewhere to publish its image
   if [ "$AWS_NEEDS" = "S3 bucket" ] || [ "$AWS_NEEDS" = "SQS queue" ]; then
     for env in $ENVIRONMENTS; do step_terraform "$env"; done
   else

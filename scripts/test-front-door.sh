@@ -92,8 +92,8 @@ grep -q "not a member" <<<"$LAST_OUT" || { show_last; fail "it was ignored, but 
 [ -z "$(comments 2)" ] || fail "a stranger got a comment"
 ok "issue from a non-member: ignored, no comment"
 issue_try 5 a2; [ "$LAST_RC" != 0 ] || { show_last; fail "a worker request was accepted"; }
-comments 5 | grep -q "only web services" || fail "no explanation on the issue"
-ok "worker request refused, explained on the issue"
+comments 5 | grep -q "only web services and workers" || fail "no explanation on the issue"
+ok "a workload that is not offered (scheduled job) is refused, explained on the issue"
 issue_try 3 a3; [ "$LAST_RC" != 0 ] || { show_last; fail "hostile name accepted"; }
 comments 3 | grep -q "everyone" && comments 3 | grep -q '@everyone' && fail "hostile text was echoed"
 ok "hostile name refused, not echoed as a mention"
@@ -153,7 +153,7 @@ ok "stopped after the repo step; re-run skipped it and carried on"
 echo "10. FD-05: an S3 request opens one Terraform PR per environment, a plain request opens none"
 P0=$(state '.pulls')
 out=$(fdx vault t1 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" TF_BASE=develop 2>&1) || { echo "$out"; fail "run with an S3 request failed"; }
-[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "wanted 3 new PRs (gitops, Terraform dev, Terraform prod)"
+[ $(( $(state '.pulls') - P0 )) = 4 ] || fail "wanted 4 new PRs (gitops, Terraform shared, dev, prod)"
 WANT_FILES=4; [ -f terraform/services/_example/.terraform.lock.hcl ] && WANT_FILES=5
 for e in dev prod; do
   [ "$(state ".pull_bases[\"front-door/vault-tf-$e\"]")" = develop ] || fail "the $e Terraform PR does not target develop"
@@ -170,32 +170,43 @@ for e in dev prod; do
   grep -q 'source *= "../../../modules/pod-identity"' <<<"$M" || fail "$e main.tf: pod-identity path is wrong for services/<name>/<env>"
   grep -q '"\.\./\.\./modules/' <<<"$M" && fail "$e main.tf still has a module path one level too short"
   V=$(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/terraform.tfvars\"]" | base64 -d)
-  grep -q "bucket_name = \"linkly-svc-vault-$e-673664038538\"" <<<"$V" || fail "$e tfvars has the wrong bucket name"
+  grep -q "^bucket_name = \"linkly-svc-vault-$e-673664038538\"$" <<<"$V" || fail "$e tfvars has the wrong bucket name, or is not formatted the way terraform fmt wants"
   grep -q "Service     = \"vault\"" <<<"$V" && grep -q "Environment = \"$e\"" <<<"$V" && grep -q "Team        = \"payments\"" <<<"$V" || fail "$e tfvars has the wrong tags"
   for f in variables.tf versions.tf; do
     diff <(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/$f\"]" | base64 -d) "terraform/services/_example/$f" >/dev/null || fail "$e $f differs from the example"
   done
 done
 ok "vault: 2 Terraform PRs to develop, one folder each, the example's files each, names and tags filled in"
+S="front-door/vault-tf-shared:terraform/services/vault/shared"
+[ "$(state ".pull_bases[\"front-door/vault-tf-shared\"]")" = develop ] || fail "the shared Terraform PR does not target develop"
+M=$(state ".contents[\"$S/main.tf\"]" | base64 -d)
+grep -q 'source *= "../../../modules/service-ecr"' <<<"$M" || fail "shared main.tf has the wrong module path"
+grep -q '"\.\./\.\./modules/' <<<"$M" && fail "shared main.tf has a module path one level too short"
+V=$(state ".contents[\"$S/terraform.tfvars\"]" | base64 -d)
+grep -q 'service_name = "vault"' <<<"$V" && grep -q 'Environment = "shared"' <<<"$V" || fail "shared tfvars is wrong"
+for f in variables.tf versions.tf; do
+  diff <(state ".contents[\"$S/$f\"]" | base64 -d) "terraform/services/_example/ecr/$f" >/dev/null || fail "shared $f differs from the image repository example"
+done
+ok "vault: the shared PR holds the image repository (service-ecr), its tfvars and example files"
 out=$(fdx vault t2 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" 2>&1) || { echo "$out"; fail "re-run failed"; }
-[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "the re-run opened another PR"
-[ "$(grep -c 'skipped (already done)' <<<"$out")" = 5 ] || { echo "$out"; fail "wanted 5 skipped steps"; }
-ok "re-run: no new PR, 5 steps skipped"
+[ $(( $(state '.pulls') - P0 )) = 4 ] || fail "the re-run opened another PR"
+[ "$(grep -c 'skipped (already done)' <<<"$out")" = 6 ] || { echo "$out"; fail "wanted 6 skipped steps"; }
+ok "re-run: no new PR, 6 steps skipped"
 P1=$(state '.pulls')
 fdx plain1 p1 "" TERRAFORM_PRS=1 AWS_NEEDS="No AWS resources" >/dev/null 2>&1 || fail "run without an AWS request failed"
-[ $(( $(state '.pulls') - P1 )) = 1 ] || fail "a Terraform PR was opened for a request with no AWS needs"
+[ $(( $(state '.pulls') - P1 )) = 2 ] || fail "wanted the gitops PR and the shared image repository PR for a request with no AWS needs"
 fdx plain2 p2 "" AWS_NEEDS="S3 bucket" >/dev/null 2>&1 || fail "run failed"
-[ $(( $(state '.pulls') - P1 )) = 2 ] || fail "a Terraform PR was opened although TERRAFORM_PRS is off"
-ok "no AWS needs, or the switch off: only the gitops PR"
+[ $(( $(state '.pulls') - P1 )) = 3 ] || fail "a Terraform PR was opened although TERRAFORM_PRS is off"
+ok "no AWS needs: gitops PR plus the image repository PR only; switch off: only the gitops PR"
 
 echo "11. FD-05: a failure between the two Terraform PRs resumes without a duplicate"
 P0=$(state '.pulls')
 fdx ledgert t3 terraform-dev TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" >/dev/null 2>&1 && fail "forced failure did not fail"
-[ $(( $(state '.pulls') - P0 )) = 2 ] || fail "wanted the gitops PR and the dev Terraform PR before the failure"
+[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "wanted the gitops PR, the shared PR and the dev Terraform PR before the failure"
 [ "$(state '[.pull_heads[]|select(. == "front-door/ledgert-tf-prod")]|length')" = 0 ] || fail "the prod PR exists already"
 out=$(fdx ledgert t4 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" 2>&1) || { echo "$out"; fail "resume failed"; }
-[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "wanted exactly 3 PRs after the resume"
-[ "$(grep -c 'skipped (already done)' <<<"$out")" = 4 ] || { echo "$out"; fail "wanted 4 skipped steps (branch, folder, pull request, terraform-dev)"; }
+[ $(( $(state '.pulls') - P0 )) = 4 ] || fail "wanted exactly 4 PRs after the resume"
+[ "$(grep -c 'skipped (already done)' <<<"$out")" = 5 ] || { echo "$out"; fail "wanted 5 skipped steps (branch, folder, pull request, terraform-shared, terraform-dev)"; }
 ok "stopped after the dev Terraform PR; re-run skipped it and opened only the prod PR"
 P1=$(state '.pulls')
 out=$(fdx tfdone d1 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" 2>&1) || { echo "$out"; fail "run failed"; }
@@ -206,7 +217,7 @@ ok "tfdone: dev already on develop is left alone, only prod is opened"
 echo "11b. SVC-02: a queue request opens one Terraform PR per environment from the queue example"
 P0=$(state '.pulls')
 out=$(fdx queued q1 "" TERRAFORM_PRS=1 AWS_NEEDS="SQS queue" 2>&1) || { echo "$out"; fail "queue request failed"; }
-[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "wanted 3 new PRs (gitops, Terraform dev, Terraform prod)"
+[ $(( $(state '.pulls') - P0 )) = 4 ] || fail "wanted 4 new PRs (gitops, Terraform shared, dev, prod)"
 for e in dev prod; do
   B="front-door/queued-tf-$e:terraform/services/queued/$e"
   M=$(state ".contents[\"$B/main.tf\"]" | base64 -d)
@@ -218,7 +229,7 @@ for e in dev prod; do
   grep -q "role_name       = \"linkly-svc-queued-$e-role\"" <<<"$M" || fail "$e main.tf has the wrong role name"
   grep -q "sqs *= module.service_sqs.policy_arn" <<<"$M" || fail "$e main.tf does not attach the queue policy"
   V=$(state ".contents[\"$B/terraform.tfvars\"]" | base64 -d)
-  grep -q "queue_name *= \"linkly-svc-queued-$e\"" <<<"$V" || fail "$e terraform.tfvars has the wrong queue name"
+  grep -q "^queue_name = \"linkly-svc-queued-$e\"$" <<<"$V" || fail "$e terraform.tfvars has the wrong queue name, or is not formatted the way terraform fmt wants (one space before =)"
   grep -q "bucket_name" <<<"$V" && fail "$e terraform.tfvars has a bucket name"
   for f in variables.tf versions.tf; do
     diff <(state ".contents[\"$B/$f\"]" | base64 -d) "terraform/services/_example/sqs/$f" >/dev/null || fail "$e $f differs from the queue example"
@@ -229,9 +240,9 @@ for e in dev prod; do
 done
 ok "queued: 2 Terraform PRs to develop from the queue example, names, module paths and tags filled in"
 out=$(fdx queued q2 "" TERRAFORM_PRS=1 AWS_NEEDS="SQS queue" 2>&1) || { echo "$out"; fail "queue re-run failed"; }
-[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "the queue re-run opened another PR"
-[ "$(grep -c 'skipped (already done)' <<<"$out")" = 5 ] || { echo "$out"; fail "wanted 5 skipped steps"; }
-ok "queue re-run: no new PR, 5 steps skipped"
+[ $(( $(state '.pulls') - P0 )) = 4 ] || fail "the queue re-run opened another PR"
+[ "$(grep -c 'skipped (already done)' <<<"$out")" = 6 ] || { echo "$out"; fail "wanted 6 skipped steps"; }
+ok "queue re-run: no new PR, 6 steps skipped"
 out=$(fdx vault k1 "" TERRAFORM_PRS=1 AWS_NEEDS="SQS queue" 2>&1) && { echo "$out"; fail "a queue request was accepted for a service that has a bucket PR open"; }
 grep -q "different kind of AWS resource" <<<"$out" || { echo "$out"; fail "wanted a clear message for the mixed request"; }
 out=$(fdx tfdone k2 "" TERRAFORM_PRS=1 AWS_NEEDS="SQS queue" 2>&1) && { echo "$out"; fail "a queue request was accepted for a service that has a bucket on develop"; }
@@ -273,12 +284,11 @@ comments 6 | grep -q "Terraform pull request: https://" || fail "the Terraform P
 ok "issue 6 (S3 bucket) with TERRAFORM_PRS on: explained, and the PR links are posted on the issue"
 P1=$(state '.pulls')
 ISSUE_TOKEN=fake TERRAFORM_PRS=1 ISSUE_NUMBER=11 RUN_ID=i4 FAIL_AFTER= bash scripts/front-door-issue.sh >/dev/null 2>&1 || fail "issue 11 failed"
-[ $(( $(state '.pulls') - P1 )) = 1 ] || fail "issue 11 (no AWS resources) did not open exactly 1 PR"
-ok "issue 11 (No AWS resources): the gitops PR only"
+[ $(( $(state '.pulls') - P1 )) = 2 ] || fail "issue 11 (no AWS resources) should open the gitops PR and the shared image repository PR"
+ok "issue 11 (No AWS resources): the gitops PR and the shared image repository PR"
 comments 11 | grep -q "skipped, no AWS needs" || fail "issue 11: the issue does not say the Terraform step was skipped"
 ok "issue 11: the issue says 'skipped, no AWS needs'"
 
-echo "All front door checks passed (against fakes, not real GitHub or DynamoDB)."
 CREATE_REPO=1 issue_try 12 pyi1; [ "$LAST_RC" = 0 ] || { show_last; fail "the Python issue failed"; }
 [ "$(state '.repos.pyplain.template')" = "golden-path-python-template" ] || fail "issue 12 (Python) did not use the Python template"
 ok "issue 12 (Python) through the form: made from the Python template"
@@ -286,3 +296,26 @@ issue_try 13 rsti1; [ "$LAST_RC" != 0 ] || fail "issue 13 (Rust) was accepted"
 comments 13 | grep -q "only Go and Python" || fail "no clear message on issue 13"
 [ "$(state '.repos.rustplain // "none"')" = none ] || [ "$(state '.repos.rustplain // "none"')" = '"none"' ] || fail "a repository was created for an unsupported language"
 ok "issue 13 (Rust): refused with a clear message, nothing created"
+
+echo "13. Worker: no port, no probes, no web address"
+out=$(fdx wrk w1 "" WORKLOAD=Worker 2>&1) || { echo "$out"; fail "the worker run failed"; }
+for e in dev prod; do
+  v=$(state ".contents[\"front-door/wrk:services/wrk/$e/values.yaml\"]" | base64 -d)
+  grep -q "^workload: worker$" <<<"$v" || fail "wrk/$e: the file does not say workload: worker"
+  grep -q "^environment: $e$" <<<"$v" || fail "wrk/$e: wrong environment"
+  grep -q "^probes:" <<<"$v" && fail "wrk/$e: a worker must not have probes"
+  grep -q "^port:" <<<"$v" && fail "wrk/$e: a worker must not have a port"
+done
+ok "worker: both files say workload: worker, with no probes and no port"
+out2=$(fdx wrk w2 "" WORKLOAD=Worker 2>&1) || { echo "$out2"; fail "the worker re-run failed"; }
+[ "$(grep -c 'skipped (already done)' <<<"$out2")" = 3 ] || { echo "$out2"; fail "wanted 3 skipped steps on the worker re-run"; }
+ok "worker re-run: all steps skipped"
+v=$(state '.contents["front-door/orders:services/orders/dev/values.yaml"]' | base64 -d)
+grep -q "^probes:" <<<"$v" && ! grep -q "^workload:" <<<"$v" || fail "a web service's values changed"
+ok "a web service's values are unchanged (probes, no workload line)"
+CREATE_REPO=1 issue_try 14 wkr1; [ "$LAST_RC" = 0 ] || { show_last; fail "the worker issue failed"; }
+comments 14 | grep -q "no web address" || fail "the issue comment for a worker should say it has no web address"
+comments 14 | grep -q "https://bgjob-dev" && fail "a worker's comment must not give a web address"
+ok "issue 14 (Worker) through the form: done, and the comment says there is no web address"
+
+echo "All front door checks passed (against fakes, not real GitHub or DynamoDB)."

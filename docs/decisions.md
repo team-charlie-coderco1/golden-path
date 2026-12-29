@@ -488,49 +488,27 @@ Progress, failures, repository links and deployment status are reported through 
 
 ## 2. Reliability and Failure Recovery
 
-The automation must safely handle repeated requests, interruptions and temporary failures.
+Front Door stores onboarding progress in a [DynamoDB ledger](../terraform/persistent/main.tf). Each service has one entry containing the workflow run ID, lease expiry and completed steps.
 
-| Mechanism | Purpose |
-|---|---|
-| Idempotency | Prevent duplicate repositories and resources. |
-| S3 checkpointing | Persist request progress between workflow runs. |
-| Reconciliation | Verify actual resources against recorded progress. |
-| Bounded retries | Retry temporary failures using exponential backoff. |
-| Failure recovery | Resume from the last verified successful stage. |
-| Concurrency control | Prevent simultaneous requests from creating duplicates. |
+The [ledger helper](../scripts/ledger.sh) uses conditional writes so only one run can hold a valid lease for a service at a time. If a run stops unexpectedly, another run can acquire the lease after it expires.
 
-Invalid requests and permanent failures stop the workflow and report actionable errors.
+A workflow can fail after creating a resource but before recording the step. On a rerun, the [onboarding script](../scripts/front-door.sh) checks what exists before creating anything. The lease alone cannot guarantee that a step runs exactly once.
 
-### Checkpoint Locking, Duplicate Prevention and Failure Recovery
-
-- **Checkpointing:** Workflow progress is stored in Amazon S3 so that interrupted or failed provisioning workflows can resume without starting from scratch.
-
-- **Locking:** Concurrent provisioning requests for the same service must be prevented to avoid resource conflicts.
-
-- **Duplicate prevention:** Each service uses a unique identifier. Provisioning operations must be idempotent and check whether resources already exist before creating them.
-
-- **Failure recovery:** Workflows resume from the last verified successful checkpoint and reconcile recorded progress against existing resources.
-
-- **Retry strategy:** Temporary failures are handled using bounded retries with exponential backoff. Permanent failures stop the workflow and report actionable errors.
-
-The exact locking mechanism and checkpoint reconciliation following infrastructure teardown remain subject to confirmation.
-
-
-### Alternatives and Trade-offs
+### Alternatives and trade-offs
 
 | Option | Advantages | Disadvantages |
 |---|---|---|
-| S3 checkpointing (chosen) | Durable, relatively simple and low-cost storage | Requires careful concurrency and conditional update handling |
-| DynamoDB | Conditional updates and structured request tracking | Additional service and configuration complexity |
-| Local runner storage | Simple to implement | Progress can be lost when the runner terminates |
+| DynamoDB (chosen) | Conditional updates, persistent progress and lease management | Additional AWS resource and IAM permissions |
+| S3 checkpointing | Durable and low-cost storage | Requires additional coordination of checkpoint updates |
+| Local runner storage | Simple to implement | Progress is lost when the runner terminates |
 
-**Justification:** S3 provides persistent progress storage without introducing a dedicated database. However, checkpoint locking and reconciliation must be implemented correctly.
+DynamoDB allows the workflow to manage leases and onboarding progress together using conditional updates.
 
-Bounded retries improve resilience but increase execution time. Permanent failures should not be retried unnecessarily.
+The persistent Terraform root keeps the ledger across platform teardown. Terraform uses S3 lock files independently for state locking.
 
 ## 3. AWS Resource Requests
 
-Developers request S3 buckets and SQS queues through reviewed pull requests.
+Front Door currently supports S3 bucket requests through reviewed Terraform pull requests when `TERRAFORM_PRS=true`. SQS is part of the design and is not available through this option.
 
 ### Provisioning workflow
 
@@ -738,7 +716,6 @@ The following must be agreed before implementation:
 
 - Secure GitHub repository creation permissions.
 - Request schema and team ownership validation.
-- Checkpoint locking and concurrent request handling.
 - Terraform plan and apply consistency.
 - Resource quotas and spending limits.
 - Exact IAM permissions and boundary enforcement.
@@ -764,8 +741,4 @@ A secure, reliable and repeatable developer self-service platform that:
 - [Golden Path Requirements](https://github.com/codercohq/golden-path)
 - [Linkly Company Background](https://github.com/codercohq/golden-path/blob/main/linkly/company.md)
 - [Stakeholder Interviews](https://github.com/codercohq/golden-path/blob/main/linkly/interviews.md)
-- [Cost Estimate AWS Link](https://calculator.aws/#/estimate?utm_source=chatgpt.com&id=4ec2b98286ced72ed2d09876228e2194cff52ae0)
-
-
-
-
+- [Cost Estimate AWS Link](https://calculator.aws/#/estimate?id=4ec2b98286ced72ed2d09876228e2194cff52ae0)

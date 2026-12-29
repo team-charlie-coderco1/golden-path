@@ -1,296 +1,372 @@
-# golden-path
+# Golden Path
 
-The platform repo for Linkly's internal developer platform. It holds the Terraform that builds the AWS foundation and the Kubernetes cluster, plus the decisions and runbooks behind it.
+Linkly runs development and production workloads on a shared EKS cluster in London. This repository contains the Terraform infrastructure, GitHub Actions workflows and automation scripts used to manage the platform.
 
-> **Status: draft.** Sections marked **[NOT BUILT YET]** describe things that are planned but do not exist. Do not follow those sections yet. Remove this banner once a second engineer has followed the whole README and confirmed it matches the implementation (ticket CI-07).
+The [GitOps repository](https://github.com/team-charlie-coderco1/golden-path-gitops) contains the shared Helm chart, service configurations and platform applications deployed by Argo CD.
 
-## Developer guides
+## Documentation
 
 | Guide | Purpose |
 |---|---|
-| [Pipelines](pipelines.md) | Understand workflow triggers, AWS roles, environments and troubleshoot failed runs. |
-| [Shared workflows](shared-workflows.md) | Use versioned GitHub Actions workflows and understand the release policy. |
-| [Build and push](build-and-push.md) | Build container images and publish them to Amazon ECR. |
-| [Image promotion](image-promotion.md) | Promote a tested image from dev to prod, verify deployment and perform a rollback. |
+| [Architecture decisions](decisions.md) | Technical decisions, alternatives and trade-offs |
+| [Pipelines](pipelines.md) | Workflow triggers, AWS permissions and troubleshooting |
+| [Shared workflows](shared-workflows.md) | Reusable workflows and versioning |
+| [Build and push](build-and-push.md) | Building container images and publishing to ECR |
+| [Image promotion](image-promotion.md) | Promoting images from dev to prod and performing rollbacks |
+| [Resource tagging](TAGGING.md) | Resource ownership and cost allocation |
+| [Teardown](teardown.md) | Removing platform infrastructure |
+| [Verification](verify-clean.md) | Checking for remaining AWS resources |
+| [Teardown log](teardown-log.md) | Previous teardown results and evidence |
 
-## Contents
+## Prerequisites
 
-1. [Architecture and decisions](#1-architecture-and-decisions)
-2. [Prerequisites](#2-prerequisites)
-3. [Authenticate to AWS](#3-authenticate-to-aws)
-4. [Repo layout and who applies what](#4-repo-layout-and-who-applies-what)
-5. [One-time bootstrap and remote state](#5-one-time-bootstrap-and-remote-state)
-6. [Day-to-day: validate, plan, apply](#6-day-to-day-validate-plan-apply)
-7. [Teardown and verification](#7-teardown-and-verification-not-built-yet)
-8. [What is kept on purpose](#8-what-is-kept-on-purpose)
-9. [Configuration and credentials](#9-configuration-and-credentials)
-10. [Troubleshooting](#10-troubleshooting)
-
-## 1. Architecture and decisions
-
-- Architecture diagrams: `docs/architecture.md` *(add links when the diagrams are committed)*
-- Architecture decision records (ADRs): `docs/adr/`
-- Runbooks: `docs/` *(add links as runbooks are written)*
-
-## 2. Prerequisites
-
-| Need | Version / detail |
+| Requirement | Details |
 |---|---|
-| AWS account | The team account, region `eu-west-2` |
-| AWS SSO profile | Named `team-charlie` in `~/.aws/config` |
-| AWS CLI | v2 |
-| Terraform | 1.10 or newer (needed for S3-native state locking) |
-| AWS provider | `~> 6.0`, the same in every Terraform folder |
-| GitHub CLI (`gh`) | Optional, logged in with `gh auth login` |
+| AWS region | eu-west-2 |
+| AWS authentication | AWS IAM Identity Center (SSO) |
+| AWS CLI | Version 2 |
+| Terraform | 1.15.0 or newer |
+| AWS provider | Refer to the committed provider lock file |
+| GitHub CLI | Required for repository and workflow operations |
+| kubectl | Required for cluster verification and troubleshooting |
 
-## 3. Authenticate to AWS
+## AWS authentication
 
-Humans use short-lived SSO credentials. There are no long-lived access keys anywhere.
+Engineers authenticate through AWS SSO using short-lived credentials.
 
 ```bash
-aws sso login --profile team-charlie
 export AWS_PROFILE=team-charlie
+export AWS_REGION=eu-west-2
+
+aws sso login --profile team-charlie
+
 aws sts get-caller-identity
 ```
 
-The last command must show an assumed role starting with `AWSReservedSSO_TeamCharlie-Engineer-Permission_`. If it doesn't, stop and check your profile.
+Confirm the AWS account is `673664038538` and the assumed role belongs to the Team Charlie engineer permission set before continuing.
 
-If the browser does not open on its own, copy the printed URL into a browser by hand.
+GitHub Actions authenticates through OpenID Connect (OIDC). Long-lived AWS access keys are not required.
 
-## 4. Repo layout and who applies what
+## Repository structure
 
-```
-terraform/
-├── bootstrap/   # state bucket and its safety rules
-├── oidc/        # GitHub OIDC provider and pipeline roles
-├── platform/    # VPC and EKS (modules below)            [NOT BUILT YET]
-├── services/    # per-service AWS resources, one folder each [NOT BUILT YET]
-└── modules/     # vpc/, eks/ and other reusable modules
-```
+| Directory | Purpose |
+|---|---|
+| `.github/workflows/` | GitHub Actions workflows |
+| `.github/ISSUE_TEMPLATE/` | Developer service request forms |
+| `terraform/bootstrap/` | Remote state storage, bucket policies and AWS budget |
+| `terraform/oidc/` | GitHub Actions authentication and IAM permissions |
+| `terraform/persistent/` | DynamoDB Front Door ledger |
+| `terraform/platform/` | Networking, EKS, Pod Identity, EBS CSI and CodeBuild |
+| `terraform/services/` | Environment-specific service infrastructure |
+| `terraform/modules/` | Reusable Terraform modules |
+| `scripts/` | Bootstrap, service onboarding, testing and verification scripts |
+| `tests/` | Mocked dependencies used for automated testing |
+| `docs/` | Platform documentation and operational runbooks |
 
-| Folder | State key | Applied by |
+## Terraform and remote state
+
+Terraform state is stored in the encrypted S3 bucket `golden-path-state-673664038538`.
+
+Each Terraform root maintains a separate state file. State locking uses native S3 lock files.
+
+| Terraform root | State key | Deployment method |
 |---|---|---|
-| `bootstrap` | `bootstrap/terraform.tfstate` | A person, from a laptop, with SSO |
-| `oidc` | `oidc/terraform.tfstate` | A person, from a laptop, with SSO |
-| `platform` | `platform/terraform.tfstate` | The pipeline, after a reviewed PR |
-| `services/<name>` | `services/<name>/<env>/terraform.tfstate` | The pipeline, after a reviewed PR |
+| [Bootstrap](../terraform/bootstrap/README.md) | `bootstrap/terraform.tfstate` | Reviewed plan through AWS SSO |
+| [OIDC](../terraform/oidc/README.md) | `oidc/terraform.tfstate` | Reviewed plan through AWS SSO |
+| [Persistent](../terraform/persistent/) | `persistent/terraform.tfstate` | Reviewed plan through AWS SSO |
+| [Platform](../terraform/platform/README.md) | `platform/terraform.tfstate` | GitHub Actions |
+| [Services](../terraform/services/) | `services/<name>/<env>/terraform.tfstate` | GitHub Actions |
 
-`bootstrap` and `oidc` are applied by a person on purpose. They create the pipeline's own permissions, so the pipeline must not be able to change them. The state bucket policy enforces this.
+The DynamoDB ledger records service provisioning progress and prevents concurrent requests from creating duplicate resources.
 
-A **root** is a folder you run Terraform in. A **module** (under `modules/`) is a reusable recipe that a root calls. Modules have no state of their own.
+The bootstrap, OIDC and persistent roots survive platform teardown.
 
-## 5. One-time bootstrap and remote state
+## Initial setup
 
-There is **one** S3 bucket for all state: `golden-path-state-<ACCOUNT_ID>`. Separate state files (keys) keep the roots and services apart. Locking uses S3's own lock files (`.tflock`), so there is no DynamoDB table.
+For a new AWS account, follow the [bootstrap instructions](../terraform/bootstrap/README.md) to create the remote state bucket and configure state storage.
 
-### First time ever (empty account)
+Once the backend is available, configure the OIDC roles and persistent infrastructure using independently reviewed Terraform plans.
 
-1. `cd terraform/bootstrap`
-2. Leave the `backend "s3"` block commented out.
-3. `terraform init`, `terraform plan`, then read the plan.
-4. `terraform apply`.
-5. Check access: `aws s3 ls s3://golden-path-state-<ACCOUNT_ID>`
-6. Uncomment the `backend "s3"` block.
-7. `terraform init -migrate-state` and answer `yes`.
-8. Confirm the state is in S3, then delete the local `terraform.tfstate*` files.
-
-### The bucket already exists
-
-If apply fails with `BucketAlreadyOwnedByYou`, Terraform does not know about a bucket that exists. Check what is in it first:
+For an existing environment, initialise the relevant Terraform root from its directory.
 
 ```bash
-aws s3 ls s3://golden-path-state-<ACCOUNT_ID> --recursive
-```
-
-If state files are already there, use them. Uncomment the backend block and run `terraform init -reconfigure`. When it asks whether to copy local state to the new backend, answer **`no`** (this keeps the existing S3 state). Then run `terraform state list` and confirm your resources appear before planning.
-
-### Then apply `oidc`
-
-1. `cd terraform/oidc`
-2. `terraform init -reconfigure` (answer `no` if asked about copying state)
-3. `terraform plan`, read it, then `terraform apply`
-
-Always back up state before risky changes:
-
-```bash
-aws s3 cp s3://golden-path-state-<ACCOUNT_ID>/bootstrap/terraform.tfstate ~/bootstrap-state-backup.json
-```
-
-## 6. Day-to-day: validate, plan, apply
-
-### Humans, for `bootstrap` and `oidc`
-
-```bash
+terraform init -reconfigure
+terraform state list
 terraform fmt -check
 terraform validate
-terraform plan
-terraform apply
 ```
 
-Read every plan. Do not apply if it shows an unexpected `destroy` or `replace`.
+Confirm that the expected resources appear in state before planning any changes.
 
-### The pipeline, for `platform` and `services` **[NOT BUILT YET]**
+If the remote state already exists, do not overwrite it with local state.
 
-1. Open a pull request.
-2. A plan runs with the read-only plan role and posts the result as a PR comment.
-3. A second person reviews and approves. The author cannot approve their own PR.
-4. Merging to `main` runs the apply with the apply role.
+Changes to foundational infrastructure must be reviewed by a second engineer before applying the saved plan. If the state changes after review, generate a fresh plan and have it reviewed again.
 
-Both roles log in through GitHub OIDC. The role trust policies accept only this repo:
+## Infrastructure deployment
 
-- Plan role: `repo:yassinsuleiman/golden-path:pull_request`
-- Apply role: `repo:yassinsuleiman/golden-path:ref:refs/heads/main`
+Changes are submitted through pull requests into `develop` and promoted to `main` through a reviewed promotion pull request.
 
-### Automated Kubernetes and Argo CD bootstrap
+1. Open a pull request containing the infrastructure changes.
+2. Terraform Validation checks formatting, configuration and required resource tags.
+3. Terraform generates a plan and publishes a summary for review.
+4. A second engineer reviews the proposed changes.
+5. Promotion to `main` triggers the relevant deployment workflow.
+6. Terraform Apply verifies and applies the approved saved plan.
 
-Following a successful platform Terraform apply, GitHub Actions starts
-the `linkly-platform-bootstrap` AWS CodeBuild project.
+The apply workflow checks the associated pull request, validation run, Terraform version, working directory and plan checksum before proceeding.
 
-CodeBuild runs inside the existing private VPC subnets and connects to
-the private EKS API endpoint. This preserves the authorised public
-access CIDRs without requiring a self-hosted GitHub runner.
+Platform and service infrastructure must be deployed through the pipeline.
 
-#### Deployment flow
+## GitHub Actions permissions
 
-1. GitHub Actions applies the approved Terraform plan.
-2. GitHub Actions starts the CodeBuild project.
-3. CodeBuild configures kubectl using its dedicated IAM role.
-4. Kubernetes worker nodes are checked for readiness.
-5. Argo CD is installed using a pinned version.
-6. The GitOps deploy key is retrieved securely from SSM Parameter Store.
-7. The GitOps repository is registered with Argo CD.
-8. The root Application is applied.
-9. Platform applications are checked for synchronisation and health.
-10. GitHub Actions reports the CodeBuild result.
-
-Service-only Terraform deployments skip the bootstrap process.
-
-The bootstrap implementation is maintained in
-[scripts/bootstrap-argocd.sh](../scripts/bootstrap-argocd.sh).
-
-#### Infrastructure and security
-
-| Component | Configuration |
+| IAM role | Responsibility |
 |---|---|
-| CodeBuild project | linkly-platform-bootstrap |
-| Network | Existing private VPC subnets |
+| `team-charlie-terraform-plan` | Terraform planning and infrastructure discovery |
+| `team-charlie-terraform-apply` | Applying approved infrastructure changes |
+| `team-charlie-terraform-destroy-plan` | Generating the platform destruction plan |
+| `team-charlie-terraform-destroy` | Executing approved platform destruction |
+| `team-charlie-front-door` | Updating the service provisioning ledger |
+
+The OIDC trust policies restrict access using the GitHub organisation, repository and permitted workflow context.
+
+The trust configuration is maintained in [terraform/oidc](../terraform/oidc/).
+
+Service workload roles use the `linkly-svc-` naming prefix and the `linkly-service-permissions-boundary` permissions boundary. Individual IAM policies restrict access to the resources belonging to that service.
+
+## Service onboarding
+
+Developers can request a service through the New Service issue form or the Front Door workflow.
+
+The workflow validates the request, acquires a lease in the DynamoDB ledger and checks which provisioning steps have already completed.
+
+A GitOps pull request creates separate development and production configurations.
+
+```text
+services/
+└── orders/
+    ├── dev/
+    │   └── values.yaml
+    └── prod/
+        └── values.yaml
+```
+
+When `CREATE_REPO=true`, the workflow can create a service repository from the configured template.
+
+When `TERRAFORM_PRS=true` and an S3 bucket is requested, the workflow opens separate Terraform pull requests for development and production.
+
+Service infrastructure follows this directory structure.
+
+```text
+terraform/services/
+└── orders/
+    ├── dev/
+    └── prod/
+```
+
+Each service Terraform pull request must contain changes for a single service environment.
+
+Interrupted requests can be rerun using the same service details. The runner checks existing resources and recorded progress before creating anything.
+
+## Kubernetes and Argo CD bootstrap
+
+Following a successful platform Terraform apply, GitHub Actions starts the `linkly-platform-bootstrap` CodeBuild project.
+
+CodeBuild runs inside the private VPC subnets and connects to the private EKS API endpoint over HTTPS. This allows the public endpoint to remain restricted to authorised CIDRs.
+
+The bootstrap process:
+
+1. Configures kubectl access to `linkly-platform`.
+2. Waits for Kubernetes worker nodes to become Ready.
+3. Installs Argo CD using the pinned installation manifest.
+4. Configures Kubernetes permissions for automated teardown.
+5. Creates Grafana administrator credentials if required.
+6. Retrieves the read-only GitOps deploy key from SSM Parameter Store.
+7. Registers the GitOps repository with Argo CD.
+8. Applies the root Application.
+9. Checks platform application synchronisation and health.
+
+Service-only Terraform deployments skip Kubernetes bootstrap.
+
+The implementation is maintained in [bootstrap-argocd.sh](../scripts/bootstrap-argocd.sh).
+
+### CodeBuild configuration
+
+| Setting | Value |
+|---|---|
+| Project | `linkly-platform-bootstrap` |
+| Network | Private VPC subnets |
 | EKS connectivity | Private endpoint over HTTPS |
 | Authentication | Dedicated IAM role and EKS access entry |
-| Kubernetes permissions | AmazonEKSClusterAdminPolicy |
+| Kubernetes access | AmazonEKSClusterAdminPolicy |
 | GitOps credentials | SSM SecureString |
 | Build timeout | 35 minutes |
 | Log retention | 7 days |
 | Concurrent builds | 1 |
 
-#### Prerequisites
+### IAM propagation
 
-- Apply the independently reviewed OIDC permissions before platform deployment.
-- Private subnets require working DNS and outbound HTTPS connectivity.
-- The GitOps deploy key must exist in SSM Parameter Store.
+IAM policy updates can take time to become effective.
+
+If CodeBuild fails during the queued phase with `UNAUTHORIZED_OPERATION_DELETE_NETWORK_INTERFACE`, the workflow retries after 30 seconds and then 60 seconds.
+
+A maximum of three attempts is permitted. Unrelated failures stop the workflow immediately.
+
+Only the CodeBuild execution is retried.
+
+### Grafana credentials
+
+The bootstrap script creates the `grafana-admin-credentials` Secret in the `monitoring` namespace before deploying the root Application.
+
+Existing credentials are preserved during subsequent deployments.
+
+If the Grafana persistent volume claim exists but its credentials are missing, bootstrap stops to prevent a mismatch with the existing Grafana database.
+
+### Prerequisites
+
+- The required OIDC permissions must be deployed.
+- Private subnets must have working DNS and outbound HTTPS connectivity.
+- The GitOps deploy key must exist in SSM Parameter Store at `/golden-path/argocd/gitops-deploy-key`.
 - The read-only deploy key must be registered with the GitOps repository.
 
-#### Build logs
-
-The GitHub Actions workflow reports the CodeBuild build ID.
-
-Detailed execution logs are available in CloudWatch under
-`/aws/codebuild/linkly-platform-bootstrap`.
-
-    aws logs tail /aws/codebuild/linkly-platform-bootstrap --region eu-west-2 --since 1h
-
-#### Verification
+### Verification
 
 ```bash
 aws eks update-kubeconfig --region eu-west-2 --name linkly-platform
 
+kubectl config current-context
 kubectl get nodes
 kubectl get pods -n argocd
 kubectl get applications -n argocd
 kubectl get applicationsets -n argocd
+kubectl get pods -n monitoring
+kubectl get pvc -n monitoring
 ```
 
-The platform applications should report `Synced` and `Healthy`. The `services` ApplicationSet should be present.
+The platform applications should report `Synced` and `Healthy`. The `services` ApplicationSet should be present and both monitoring persistent volume claims should be Bound.
 
-#### Manual fallback
+### Build logs
 
-If automatic bootstrapping fails after Terraform has successfully provisioned the platform, identify the failed step in the CodeBuild logs, confirm the build has stopped and continue manually from that point.
+The GitHub Actions workflow reports the CodeBuild execution ID.
 
-1. Authenticate to AWS and configure kubectl access to the cluster.
-2. If installation failed, apply the same Argo CD v3.6.7 installation manifest used by the workflow.
-3. Wait for the Argo CD deployments and application controller to become ready.
-4. If repository registration failed, retrieve the existing read-only deploy key from SSM and create the GitOps repository Secret using the commands in the bootstrap script.
-5. From the GitOps repository, apply the root Application using `kubectl apply -n argocd -f bootstrap/root-app.yaml`.
-6. Run the verification commands above and confirm the applications are Synced and Healthy.
+```bash
+aws logs tail /aws/codebuild/linkly-platform-bootstrap \
+  --region eu-west-2 \
+  --since 1h
+```
 
-Only complete the remaining steps. Record any manual intervention in the deployment log.
+If CodeBuild fails before the build container starts, inspect the build phases using `aws codebuild batch-get-builds`.
 
-**Do not install Argo CD using Helm on top of the manifest-based installation.** The two installation methods can conflict and attempt to manage the same Kubernetes resources.
+### Manual recovery
 
-#### Troubleshooting
+If bootstrap fails after Terraform has successfully provisioned the platform, confirm the CodeBuild execution has stopped and identify the failed step.
+
+1. Authenticate through AWS SSO and confirm the Kubernetes context.
+2. If installation failed, apply the same Argo CD v3.6.7 installation manifest used by the bootstrap script.
+3. Wait for the Argo CD controllers to become ready.
+4. Verify the teardown permissions and Grafana credentials.
+5. If repository registration failed, retrieve the existing deploy key and recreate the GitOps repository Secret using the bootstrap script as a reference.
+6. From the GitOps repository, apply `bootstrap/root-app.yaml` if required.
+7. Repeat the verification checks.
+
+Complete only the remaining steps and record any manual intervention.
+
+Do not install Argo CD through Helm over the existing manifest-based installation. The two installation methods can conflict.
+
+## Monitoring and storage
+
+Prometheus and Grafana are deployed through Argo CD using the kube-prometheus-stack Helm chart.
+
+Terraform provisions the AWS EBS CSI managed add-on and its dedicated IAM role through EKS Pod Identity.
+
+The GitOps repository manages the monitoring StorageClass and persistent volume claims.
+
+| Component | Configuration |
+|---|---|
+| StorageClass | `monitoring-gp3` |
+| Prometheus | 10 GiB |
+| Grafana | 5 GiB |
+| Volume type | Encrypted gp3 |
+| Access mode | ReadWriteOnce |
+| Reclaim policy | Delete |
+| Prometheus retention | 2 days or 1 GB |
+
+Service dashboards and alert rules are provisioned through the shared Helm chart.
+
+See [Architecture decisions](decisions.md) for the storage decision, cost and trade-offs.
+
+## Teardown and verification
+
+Platform teardown is performed through the Terraform Destroy workflow.
+
+1. Agree a teardown window with the team.
+2. Run the pre-destroy checks described in the [teardown runbook](teardown.md).
+3. Start Terraform Destroy from `main`.
+4. Select `platform` and enter `DESTROY` to confirm.
+5. Have a second engineer review the destruction plan and approve execution through `destroy-platform`.
+
+When the cluster exists, the `linkly-platform-teardown` CodeBuild project removes the Argo CD applications and monitoring persistent volume claims.
+
+The workflow waits for Kubernetes-managed load balancers and monitoring volumes to be removed before proceeding with the approved Terraform destruction plan.
+
+After teardown, run the following commands from the repository root.
+
+```bash
+bash scripts/verify-clean.sh
+
+bash scripts/verify-clean.sh --only volumes
+```
+
+Record the results in the [teardown log](teardown-log.md).
+
+If destruction fails partway through and Terraform state changes, generate a fresh destruction plan and obtain approval again before continuing.
+
+### Resources retained after teardown
+
+| Resource | Reason |
+|---|---|
+| Terraform state bucket | Preserves remote state across rebuilds |
+| AWS budget | Maintains cost monitoring |
+| GitHub OIDC provider and IAM roles | Allows subsequent pipeline executions |
+| DynamoDB ledger | Preserves service provisioning progress |
+| Route 53 hosted zone | Maintains domain configuration |
+| GitOps deploy key | Allows repository registration during rebuilds |
+| Service infrastructure and ECR repositories | Managed separately from platform infrastructure |
+
+## Configuration and credentials
+
+| Configuration | Purpose |
+|---|---|
+| `PUBLIC_ACCESS_CIDRS` | Restricts public EKS API access |
+| `TF_PLAN_ENCRYPTION_KEY` | Encrypts and decrypts Terraform plan artifacts |
+| AWS SSO | Engineer access |
+| GitHub OIDC | Pipeline authentication |
+| SSM Parameter Store | GitOps deploy key |
+| Kubernetes Secrets | In-cluster credentials |
+
+All supported Terraform-managed resources must include `Team`, `Service`, `Environment` and `CostCentre` tags.
+
+Never commit AWS credentials, private keys, authentication tokens, Terraform plans, state files or `.terraform/` directories.
+
+Commit `.terraform.lock.hcl` files to maintain consistent provider versions.
+
+## Troubleshooting
 
 | Symptom | Resolution |
 |---|---|
-| EKS connection timeout | Check CodeBuild subnet connectivity, VPC DNS and security group rules. |
-| Kubernetes access denied | Verify the CodeBuild IAM role and EKS access entry. |
-| SSM AccessDenied | Verify the deploy key parameter and CodeBuild role permissions. |
-| GitOps authentication failure | Verify the read-only SSH deploy key and repository URL. |
-| Application OutOfSync or Degraded | Inspect the affected Application and its Kubernetes events. |
+| AWS SSO credentials expired | Run `aws sso login --profile team-charlie` |
+| Terraform state appears empty | Verify the AWS account, backend bucket and state key |
+| Saved Terraform plan is stale | Generate a new plan and obtain independent review |
+| OIDC authentication failure | Check the repository identity, trust policy and workflow context |
+| CodeBuild fails during queueing | Inspect the build phases and IAM authorisation details |
+| EKS connection timeout | Check endpoint access, VPC connectivity, DNS and security groups |
+| Kubernetes access denied | Verify the IAM role, EKS access entry and Kubernetes permissions |
+| GitOps authentication failure | Verify the deploy key and repository URL |
+| Grafana fails to start | Check the administrator Secret, persistent volume claim and pod events |
+| Application OutOfSync or Degraded | Inspect the Application conditions and Kubernetes events |
+| Resources remain after teardown | Review the destruction logs and run the verification script |
 
-## 7. Teardown and verification **[NOT BUILT YET]**
+## Documentation verification
 
-> To be written once the teardown script exists. It must cover:
->
-> - How to run it (`scripts/teardown.sh`), and that it only touches the `platform` state.
-> - The order: delete Argo CD apps and the Traefik load balancer first, then destroy the platform root.
-> - The verification step (`scripts/verify-clean.sh`): no NAT gateways, load balancers, EBS volumes, Elastic IPs, network interfaces or tagged resources left.
-> - How to read the result and what a pass looks like.
-
-Never run `terraform destroy` in `bootstrap`. The state bucket has `prevent_destroy` on purpose.
-
-## 8. What is kept on purpose
-
-These survive teardown because everything else depends on them, and they cost very little.
-
-| Kept | Why |
-|---|---|
-| State bucket (`bootstrap`) | Holds all Terraform state. Losing it is the one unrecoverable mistake. |
-| GitHub OIDC provider and roles (`oidc`) | Pipelines cannot log in without them. |
-| *(planned)* Route53 zone, ECR repos, budgets, CloudTrail | Persistent platform pieces. Add to this table when built. |
-
-Everything in the `platform` root (VPC, NAT gateway, EKS) is destroyed at the end of each work session.
-
-### Decommissioning the whole project
-
-The bucket policy denies deleting state files, and the bucket has `prevent_destroy`. To remove the bucket at the very end, remove the `DenyStateDeletion` statement and the `prevent_destroy` setting, apply that change, then empty and delete the bucket. Otherwise it keeps billing.
-
-## 9. Configuration and credentials
-
-| What | Where it comes from |
-|---|---|
-| Human AWS access | SSO login (`aws sso login --profile team-charlie`), short-lived |
-| Pipeline AWS access | GitHub OIDC, a short-lived role per run, no stored keys |
-| AWS account ID and region | Terraform provider settings (`allowed_account_ids`, `eu-west-2`) |
-| Tags | Terraform provider `default_tags`: `Project`, `Team`, `Service`, `Environment`, `CostCentre`, `ManagedBy` |
-
-**Never commit** access keys, tokens, `*.tfstate` files, or the `.terraform/` folder. Commit `.terraform.lock.hcl`.
-
-## 10. Troubleshooting
-
-| Symptom | Cause and fix |
-|---|---|
-| `No valid credential sources found` or `InvalidGrantException` | SSO login expired. Run `aws sso login --profile team-charlie`. |
-| `aws sso login --profile` says it expects an argument | Check the profile name has no leading dash. |
-| `BucketAlreadyOwnedByYou` (409) on apply | The bucket exists but is not in your state. See section 5, "The bucket already exists". |
-| `terraform state list` shows only the data source | The backend block is still commented out, so Terraform is using empty local state. Uncomment it and run `init -reconfigure`. |
-| Prompt: "Do you want to overwrite the state in the new backend?" | Answer **`no`** to keep the existing S3 state. |
-| Provider version mismatch with the lock file | Run `terraform init -upgrade`, then commit the new lock file. |
-| `AccessDenied` on the state bucket | The role is not in the bucket policy's allowed list. Add new roles to `authorised_roles` in `bootstrap`. |
-| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's `sub` condition does not match what GitHub sends. Print the real value with a temporary workflow and compare. |
-
-## Sign-off (CI-07)
-
-- [ ] Another engineer followed this README from a clean start
-- [ ] They confirmed each step matches the implementation
-- [ ] Section 7 filled in and the **[NOT BUILT YET]** markers removed
-- [ ] Links in section 1 added
-- [ ] Changes merged through a reviewed PR
+- [ ] A second engineer has followed this guide from a clean start.
+- [ ] The documented steps have been independently verified against the implementation.
+- [ ] Changes have been reviewed and merged.
