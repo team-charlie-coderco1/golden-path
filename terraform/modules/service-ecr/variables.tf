@@ -14,6 +14,12 @@ variable "github_org" {
   default     = "team-charlie-coderco1"
 }
 
+variable "github_org_id" {
+  description = "The numeric ID of the GitHub organisation, used in the login subject"
+  type        = string
+  default     = "368237600"
+}
+
 variable "github_repo" {
   description = "The service repository name. Leave empty to use the service name."
   type        = string
