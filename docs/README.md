@@ -294,6 +294,12 @@ Service dashboards and alert rules are provisioned through the shared Helm chart
 
 See [Architecture decisions](decisions.md) for the storage decision, cost and trade-offs.
 
+## Cost
+
+Month-to-date AWS cost on 29 December 2026, from Cost Explorer, before teardown: [$33.19]. The budget is $200.
+
+The figure excludes refunds and credits. Cost Explorer can lag by up to a day, so it may rise. We will take the figure again after teardown.
+
 ## Teardown and verification
 
 Platform teardown is performed through the Terraform Destroy workflow.
