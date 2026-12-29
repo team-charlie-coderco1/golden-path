@@ -70,6 +70,7 @@ jobs:
         run: |
           terraform -chdir=terraform/platform fmt -check -recursive
           terraform -chdir=terraform/services/_example fmt -check
+          terraform -chdir=terraform/services/_example/sqs fmt -check
 
       - name: Validate Terraform platform
         working-directory: terraform/platform
@@ -79,6 +80,12 @@ jobs:
 
       - name: Validate example service
         working-directory: terraform/services/_example
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+
+      - name: Validate example queue service
+        working-directory: terraform/services/_example/sqs
         run: |
           terraform init -backend=false -input=false -lockfile=readonly
           terraform validate

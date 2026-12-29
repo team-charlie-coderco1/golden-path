@@ -203,6 +203,41 @@ grep -q "already on develop" <<<"$out" || { echo "$out"; fail "an environment al
 [ "$(state '[.pull_heads[]|select(. == "front-door/tfdone-tf-dev")]|length')" = 0 ] || fail "a Terraform PR was opened for an environment already on develop"
 ok "tfdone: dev already on develop is left alone, only prod is opened"
 
+echo "11b. SVC-02: a queue request opens one Terraform PR per environment from the queue example"
+P0=$(state '.pulls')
+out=$(fdx queued q1 "" TERRAFORM_PRS=1 AWS_NEEDS="SQS queue" 2>&1) || { echo "$out"; fail "queue request failed"; }
+[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "wanted 3 new PRs (gitops, Terraform dev, Terraform prod)"
+for e in dev prod; do
+  B="front-door/queued-tf-$e:terraform/services/queued/$e"
+  M=$(state ".contents[\"$B/main.tf\"]" | base64 -d)
+  grep -q 'source *= "../../../modules/service-sqs"' <<<"$M" || fail "$e main.tf has the wrong queue module path"
+  grep -q "service-s3" <<<"$M" && fail "$e main.tf still has the bucket module"
+  grep -q example <<<"$M" && fail "$e main.tf still says 'example'"
+  grep -q "namespace       = \"$e\"" <<<"$M" || fail "$e main.tf has the wrong namespace"
+  grep -q "service_account = \"queued-$e\"" <<<"$M" || fail "$e main.tf has the wrong service account"
+  grep -q "role_name       = \"linkly-svc-queued-$e-role\"" <<<"$M" || fail "$e main.tf has the wrong role name"
+  grep -q "sqs *= module.service_sqs.policy_arn" <<<"$M" || fail "$e main.tf does not attach the queue policy"
+  V=$(state ".contents[\"$B/terraform.tfvars\"]" | base64 -d)
+  grep -q "queue_name *= \"linkly-svc-queued-$e\"" <<<"$V" || fail "$e terraform.tfvars has the wrong queue name"
+  grep -q "bucket_name" <<<"$V" && fail "$e terraform.tfvars has a bucket name"
+  for f in variables.tf versions.tf; do
+    diff <(state ".contents[\"$B/$f\"]" | base64 -d) "terraform/services/_example/sqs/$f" >/dev/null || fail "$e $f differs from the queue example"
+  done
+  if [ -f terraform/services/_example/.terraform.lock.hcl ]; then
+    state ".contents[\"$B/.terraform.lock.hcl\"]" | grep -q . || fail "$e has no lock file"
+  fi
+done
+ok "queued: 2 Terraform PRs to develop from the queue example, names, module paths and tags filled in"
+out=$(fdx queued q2 "" TERRAFORM_PRS=1 AWS_NEEDS="SQS queue" 2>&1) || { echo "$out"; fail "queue re-run failed"; }
+[ $(( $(state '.pulls') - P0 )) = 3 ] || fail "the queue re-run opened another PR"
+[ "$(grep -c 'skipped (already done)' <<<"$out")" = 5 ] || { echo "$out"; fail "wanted 5 skipped steps"; }
+ok "queue re-run: no new PR, 5 steps skipped"
+out=$(fdx vault k1 "" TERRAFORM_PRS=1 AWS_NEEDS="SQS queue" 2>&1) && { echo "$out"; fail "a queue request was accepted for a service that has a bucket PR open"; }
+grep -q "different kind of AWS resource" <<<"$out" || { echo "$out"; fail "wanted a clear message for the mixed request"; }
+out=$(fdx tfdone k2 "" TERRAFORM_PRS=1 AWS_NEEDS="SQS queue" 2>&1) && { echo "$out"; fail "a queue request was accepted for a service that has a bucket on develop"; }
+grep -q "different kind of AWS resource" <<<"$out" || { echo "$out"; fail "wanted a clear message for the mixed request on develop"; }
+ok "a queue request for a service that already has a bucket (open PR or on develop) is refused with a clear message"
+
 echo "12. the issue form drives all of it"
 issue_try 10 i1; [ "$LAST_RC" = 0 ] || { show_last; fail "issue 10 failed"; }
 comments 10 | grep -q "AWS resources are not created yet" || fail "wanted the old note while TERRAFORM_PRS is off"

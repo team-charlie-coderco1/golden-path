@@ -25,7 +25,7 @@ on:
         required: false
         default: "No AWS resources"
         type: choice
-        options: ["No AWS resources", "S3 bucket"]
+        options: ["No AWS resources", "S3 bucket", "SQS queue"]
       fail_after:
         description: "TEST ONLY: stop with an error after this step, to prove a re-run resumes"
         required: false

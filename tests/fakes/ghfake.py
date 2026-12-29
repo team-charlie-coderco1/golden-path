@@ -19,7 +19,8 @@ S = {"issues":{1:issue(form("orders")),2:issue(form("stranger"),assoc="NONE"),3:
 for _f in ("services/whoami/dev/values.yaml","services/whoami/prod/values.yaml","services/halflive/dev/values.yaml"):
     S["files"][("main",_f)] = "x"
 # a service whose dev Terraform is already on develop
-S["files"][("develop","terraform/services/tfdone/dev/main.tf")] = "x"
+import base64 as _b64
+S["files"][("develop","terraform/services/tfdone/dev/main.tf")] = _b64.b64encode(b'module "service_s3" { source = "../../../modules/service-s3" }\n').decode()
 class H(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def send(self, code, obj=None):
@@ -78,7 +79,7 @@ class H(BaseHTTPRequestHandler):
                 path = r[len("contents/"):]
                 if method=="GET":
                     ref = q.get("ref",["main"])[0]
-                    return self.send(200,{"x":1}) if (ref,path) in S["files"] else self.send(404,{"message":"Not Found"})
+                    return self.send(200,{"x":1,"content":S["files"][(ref,path)]}) if (ref,path) in S["files"] else self.send(404,{"message":"Not Found"})
                 if method=="PUT":
                     S["files"][(body["branch"],path)] = body["content"]; return self.send(201,{})
             if method=="GET" and r=="pulls":
