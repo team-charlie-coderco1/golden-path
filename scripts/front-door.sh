@@ -27,7 +27,8 @@
 # Inputs (environment): SERVICE_NAME, TEAM, OWNER, GH_TOKEN
 # Optional: RUN_ID (default: GITHUB_RUN_ID)
 #   FAIL_AFTER=repo|repo-name|branch|dev-file|folder|terraform-dev   (test hook: stop with an error after that step)
-#   CREATE_REPO=1, TEMPLATE_REPO (default service-template-go), REPO_TOKEN, NEW_REPO_PRIVATE=true|false
+#   CREATE_REPO=1, LANGUAGE (Go or Python), TEMPLATE_REPO (Go template, default service-template-go),
+#   TEMPLATE_REPO_PYTHON (default golden-path-python-template), REPO_TOKEN, NEW_REPO_PRIVATE=true|false
 #   TERRAFORM_PRS=1, AWS_NEEDS ("S3 bucket" or "SQS queue"), PLATFORM_REPO (default GITHUB_REPOSITORY),
 #   TF_BASE (default develop), AWS_ACCOUNT_ID
 #   ISSUE_NUMBER + ISSUE_TOKEN: post each step as a comment on the request issue
@@ -51,13 +52,25 @@ BRANCH="front-door/$SERVICE"
 
 # FD-03: repository from the template.
 CREATE_REPO="${CREATE_REPO:-}"
-TEMPLATE_REPO="${TEMPLATE_REPO:-service-template-go}"
+# LANGUAGE picks the template: Go (the default) or Python.
+LANGUAGE="${LANGUAGE:-Go}"
+case "$LANGUAGE" in
+  Python) TEMPLATE_REPO="${TEMPLATE_REPO_PYTHON:-golden-path-python-template}" ;;
+  *)      TEMPLATE_REPO="${TEMPLATE_REPO:-service-template-go}" ;;
+esac
 REPO_TOKEN="${REPO_TOKEN:-${GH_TOKEN:-}}"
 NEW_REPO_PRIVATE="${NEW_REPO_PRIVATE:-true}"
 
 # The template's own name appears in a few files. The repo-name step replaces it with the service's name.
-PLACEHOLDER_NAME="${PLACEHOLDER_NAME:-service-template-go}"
-NAME_FILES="${NAME_FILES:-go.mod .gitignore .dockerignore README.md}"
+# SENTINEL_FILE is a file every copy of the template has: the step waits for it to arrive.
+case "$LANGUAGE" in
+  Python) PLACEHOLDER_NAME="${PLACEHOLDER_NAME:-service-template-python}"
+          NAME_FILES="${NAME_FILES:-README.md app.py test_app.py .gitignore .dockerignore}"
+          SENTINEL_FILE=README.md ;;
+  *)      PLACEHOLDER_NAME="${PLACEHOLDER_NAME:-service-template-go}"
+          NAME_FILES="${NAME_FILES:-go.mod .gitignore .dockerignore README.md}"
+          SENTINEL_FILE=go.mod ;;
+esac
 
 # FD-05: Terraform PRs for the service's AWS needs.
 TERRAFORM_PRS="${TERRAFORM_PRS:-}"
@@ -82,7 +95,7 @@ PLACEHOLDER_DIGEST="${PLACEHOLDER_DIGEST:-sha256:02d8fe035f170f91cbb5e458a57f4ce
 ENVIRONMENTS="dev prod"
 
 # Names of things that already exist, so a service can never be called one of them.
-RESERVED="root cert-manager traefik monitoring external-dns argocd default kube-system golden-path golden-path-gitops $TEMPLATE_REPO"
+RESERVED="root cert-manager traefik monitoring external-dns argocd default kube-system golden-path golden-path-gitops golden-path-go-template golden-path-python-template $TEMPLATE_REPO"
 
 TMP=$(mktemp -d)
 RUN_START=$(date +%s)
@@ -157,6 +170,7 @@ for r in $RESERVED; do [ "$SERVICE" = "$r" ] && die "'$(show "$SERVICE")' is a r
 [[ "$OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "OWNER is required (letters, numbers, - _ .)"
 [[ "$NEW_REPO_PRIVATE" =~ ^(true|false)$ ]] || die "NEW_REPO_PRIVATE must be true or false"
 [[ "$TEMPLATE_REPO" =~ ^[A-Za-z0-9._-]+$ ]] || die "TEMPLATE_REPO has characters that are not allowed"
+case "$LANGUAGE" in Go|Python) ;; *) die "the language '$(show "$LANGUAGE")' is not supported (Go or Python). Nothing was created." ;; esac
 [[ "$AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || die "AWS_ACCOUNT_ID must be 12 digits"
 
 # ---- 2. Take the lease.
@@ -241,14 +255,15 @@ step_repo() {
 # longer has the template's name is left alone, so a re-run changes nothing.
 step_repo_name() {
   [ "$CREATE_REPO" = 1 ] || return 0
-  local t=$SECONDS f mine="/repos/$GITOPS_OWNER/$SERVICE" changed="" kept="" tries sha text new
+  local t=$SECONDS f mine="/repos/$GITOPS_OWNER/$SERVICE" changed="" kept="" tries sha text new arrived=0
   for f in $NAME_FILES; do
     tries=0
-    while :; do   # GitHub fills a new repository in a moment after it answers, so wait for the file
+    while :; do   # GitHub fills a new repository in a moment after it answers, so wait for the first file
       API_TOKEN="$REPO_TOKEN" api GET "$mine/contents/$f"
-      if [ "$CODE" = 404 ] && [ "$tries" -lt 10 ]; then tries=$((tries + 1)); sleep "${REPO_POLL_SLEEP:-3}"; continue; fi
+      if [ "$CODE" = 404 ] && [ "$arrived" = 0 ] && [ "$tries" -lt 10 ]; then tries=$((tries + 1)); sleep "${REPO_POLL_SLEEP:-3}"; continue; fi
       break
     done
+    [ "$CODE" = 200 ] && arrived=1
     case $CODE in
       200) sha=$(jq -r '.sha' <<<"$RESP"); text=$(jq -r '.content' <<<"$RESP" | base64 -d)
            if [[ "$text" == *"$PLACEHOLDER_NAME"* ]]; then
@@ -258,7 +273,7 @@ step_repo_name() {
              [ "$CODE" = 200 ] || api_fail "updating $f in the new repository"
              changed="$changed $f"
            else kept="$kept $f"; fi ;;
-      404) [ "$f" = go.mod ] && die "the new repository has no go.mod, so the template did not arrive"
+      404) [ "$f" = "$SENTINEL_FILE" ] && die "the new repository has no $SENTINEL_FILE, so the template did not arrive"
            kept="$kept $f" ;;
       *)   api_fail "reading $f in the new repository" ;;
     esac

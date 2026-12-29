@@ -30,7 +30,7 @@ issue_try() { LAST_OUT=$(issue "$@" 2>&1); LAST_RC=$?; }
 show_last() { echo "   --- exit $LAST_RC, it printed:"; sed 's/^/   | /' <<<"$LAST_OUT"; }
 
 echo "1. a bad or reserved name is refused before anything is created"
-for n in Traefik x a--b orders_1 traefik golden-path golden-path-gitops service-template-go; do
+for n in Traefik x a--b orders_1 traefik golden-path golden-path-gitops service-template-go golden-path-python-template; do
   fd "$n" r0 >/dev/null 2>&1 && fail "'$n' was accepted"
 done
 [ "$(state '.pulls')" = 0 ] && [ "$(state '.branches|length')" = 0 ] || fail "something was created"
@@ -46,7 +46,7 @@ for e in dev prod; do
     || fail "services/orders/$e/values.yaml is missing or has the wrong environment"
 done
 ok "branch, dev and prod files (each with its own environment) and 1 PR created"
-[ "$(state '.repos|keys|length')" = 4 ] || fail "a repository was created although CREATE_REPO is off"
+[ "$(state '.repos|keys|length')" = 5 ] || fail "a repository was created although CREATE_REPO is off"
 ok "no repository created while CREATE_REPO is off, no Terraform PR while TERRAFORM_PRS is off"
 
 echo "3. the same request again creates nothing, and every step is skipped"
@@ -238,6 +238,29 @@ out=$(fdx tfdone k2 "" TERRAFORM_PRS=1 AWS_NEEDS="SQS queue" 2>&1) && { echo "$o
 grep -q "different kind of AWS resource" <<<"$out" || { echo "$out"; fail "wanted a clear message for the mixed request on develop"; }
 ok "a queue request for a service that already has a bucket (open PR or on develop) is refused with a clear message"
 
+echo "11c. Python: the Python template is used and its name is replaced"
+P0=$(state '.pulls')
+out=$(fdx pyshop y1 "" CREATE_REPO=1 LANGUAGE=Python 2>&1) || { echo "$out"; fail "Python run failed"; }
+[ "$(state '.repos.pyshop.template')" = "golden-path-python-template" ] || fail "pyshop was not made from the Python template"
+[ "$(state '.repos.pyshop.private')" = true ] || fail "the Python repository is not private"
+state '.repos.pyshop.files | to_entries[] | .value' | grep -q 'service-template-python' && fail "the Python template's name is still in the new repository"
+state '.repos.pyshop.files["README.md"]' | grep -q 'docker build -t pyshop:local' || fail "README.md does not use the service name"
+state '.repos.pyshop.files["app.py"]' | grep -q '# pyshop' || fail "app.py does not use the service name"
+[ "$(state '.repos.pyshop.files[".gitignore"]')" = "__pycache__/" ] || fail ".gitignore should be left alone"
+[ $(( $(state '.pulls') - P0 )) = 1 ] || fail "wanted exactly 1 new PR for pyshop"
+ok "pyshop: made from the Python template (private), the name is replaced in README.md and app.py, other files left alone, 1 PR"
+W=$(state '[.calls[]|select(startswith("PUT ") and contains("/pyshop/contents/"))]|length')
+out=$(fdx pyshop y2 "" CREATE_REPO=1 LANGUAGE=Python 2>&1) || { echo "$out"; fail "Python re-run failed"; }
+[ "$(state '[.calls[]|select(startswith("PUT ") and contains("/pyshop/contents/"))]|length')" = "$W" ] || fail "the Python re-run wrote to the repository again"
+[ "$(grep -c 'skipped (already done)' <<<"$out")" = 5 ] || { echo "$out"; fail "wanted 5 skipped steps for the Python re-run"; }
+ok "Python re-run: nothing written again, 5 steps skipped"
+P1=$(state '.pulls')
+out=$(fdx rustshop y3 "" CREATE_REPO=1 LANGUAGE=Rust 2>&1) && { echo "$out"; fail "an unsupported language was accepted"; }
+grep -q "not supported" <<<"$out" || { echo "$out"; fail "wanted a clear message for an unsupported language"; }
+[ "$(state '.pulls')" = "$P1" ] || fail "something was created for an unsupported language"
+[ "$(state '.repos.rustshop // "none"')" = '"none"' ] || [ "$(state '.repos.rustshop // "none"')" = none ] || fail "a repository was created for an unsupported language"
+ok "an unsupported language is refused before anything is created"
+
 echo "12. the issue form drives all of it"
 issue_try 10 i1; [ "$LAST_RC" = 0 ] || { show_last; fail "issue 10 failed"; }
 comments 10 | grep -q "AWS resources are not created yet" || fail "wanted the old note while TERRAFORM_PRS is off"
@@ -256,3 +279,10 @@ comments 11 | grep -q "skipped, no AWS needs" || fail "issue 11: the issue does 
 ok "issue 11: the issue says 'skipped, no AWS needs'"
 
 echo "All front door checks passed (against fakes, not real GitHub or DynamoDB)."
+CREATE_REPO=1 issue_try 12 pyi1; [ "$LAST_RC" = 0 ] || { show_last; fail "the Python issue failed"; }
+[ "$(state '.repos.pyplain.template')" = "golden-path-python-template" ] || fail "issue 12 (Python) did not use the Python template"
+ok "issue 12 (Python) through the form: made from the Python template"
+issue_try 13 rsti1; [ "$LAST_RC" != 0 ] || fail "issue 13 (Rust) was accepted"
+comments 13 | grep -q "only Go and Python" || fail "no clear message on issue 13"
+[ "$(state '.repos.rustplain // "none"')" = none ] || [ "$(state '.repos.rustplain // "none"')" = '"none"' ] || fail "a repository was created for an unsupported language"
+ok "issue 13 (Rust): refused with a clear message, nothing created"

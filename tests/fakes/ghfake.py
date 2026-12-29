@@ -12,10 +12,10 @@ def issue(body,assoc="MEMBER",labels=("new-service",),state="open",login="aamir"
 S = {"issues":{1:issue(form("orders")),2:issue(form("stranger"),assoc="NONE"),3:issue(form("Bad_Name!`@everyone")),
    4:issue(form("nolabel"),labels=()),5:issue(form("worker1",wl="Worker")),6:issue(form("search",aws="S3 bucket")),
    7:issue(form("billing")),8:issue(form("traefik")),9:issue(form("invoices")),
-   10:issue(form("vault",aws="S3 bucket")),11:issue(form("plain",aws="No AWS resources"))},"comments":{},
+   10:issue(form("vault",aws="S3 bucket")),11:issue(form("plain",aws="No AWS resources")),12:issue(form("pyplain",lang="Python",aws="No AWS resources")),13:issue(form("rustplain",lang="Rust",aws="No AWS resources"))},"comments":{},
    "refs": {"heads/main": "a"*40, "heads/develop": "b"*40}, "files": {}, "pulls": [], "calls": [],
    # repositories that already exist: the template, one that is not from the template, and the platform repos
-   "repos": {"service-template-go": {"is_template": True}, "foreign": {}, "golden-path": {}, "golden-path-gitops": {}}}
+   "repos": {"service-template-go": {"is_template": True}, "golden-path-python-template": {"is_template": True}, "foreign": {}, "golden-path": {}, "golden-path-gitops": {}}}
 for _f in ("services/whoami/dev/values.yaml","services/whoami/prod/values.yaml","services/halflive/dev/values.yaml"):
     S["files"][("main",_f)] = "x"
 # a service whose dev Terraform is already on develop
@@ -42,10 +42,14 @@ class H(BaseHTTPRequestHandler):
             if r == "generate" and method == "POST":
                 if not S["repos"].get(repo, {}).get("is_template"): return self.send(404, {"message": "Not Found"})
                 if body["name"] in S["repos"]: return self.send(422, {"message": "name already exists"})
-                S["repos"][body["name"]] = {"template": repo, "private": body.get("private"), "polls": 1,
-                    "files": {"go.mod": "module service-template-go\n\ngo 1.27.4\n", ".gitignore": "# binaries\n/service-template-go\n",
-                              ".dockerignore": "/service-template-go\n", "README.md": "# Golden Path Go Service Template\n\ndocker build -t service-template-go:local .\n"},
-                    "shas": {}}
+                if repo == "golden-path-python-template":
+                    _files = {"README.md": "# Golden Path Python Service Template\n\ndocker build -t service-template-python:local .\n",
+                              "app.py": "# service-template-python\nprint('hello')\n", "test_app.py": "def test_ok():\n    assert True\n",
+                              ".gitignore": "__pycache__/\n", ".dockerignore": ".git\n"}
+                else:
+                    _files = {"go.mod": "module service-template-go\n\ngo 1.27.4\n", ".gitignore": "# binaries\n/service-template-go\n",
+                              ".dockerignore": "/service-template-go\n", "README.md": "# Golden Path Go Service Template\n\ndocker build -t service-template-go:local .\n"}
+                S["repos"][body["name"]] = {"template": repo, "private": body.get("private"), "polls": 1, "files": _files, "shas": {}}
                 return self.send(201, {"name": body["name"]})
             mi = re.match(r"issues/(\d+)(/comments)?$", r)
             if mi:
@@ -64,7 +68,7 @@ class H(BaseHTTPRequestHandler):
             if r.startswith("contents/") and S["repos"].get(repo, {}).get("template"):
                 R = S["repos"][repo]; path = r[len("contents/"):]
                 if method == "GET":
-                    if path == "go.mod" and R["polls"] > 0:
+                    if R["polls"] > 0:
                         R["polls"] -= 1; return self.send(404, {"message": "Not Found"})
                     if path not in R["files"]: return self.send(404, {"message": "Not Found"})
                     import base64
