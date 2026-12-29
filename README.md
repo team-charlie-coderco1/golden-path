@@ -1,78 +1,158 @@
-# Golden Path: a self-service platform for developers
+# Linkly Golden Path
 
-Turn "raise a ticket and wait two weeks" into "new service live in 30 minutes".
+Golden Path gives Linkly’s teams one place to request a Go or Python service, review its AWS resources and follow it into development and production.
 
----
+The target for a new web service is **a working HTTPS endpoint and a Grafana dashboard within 30 minutes** of submitting the request, including review time.
 
-## The situation
+[Request a service](https://github.com/team-charlie-coderco1/golden-path/issues/new?template=new-service.yml) · [Platform setup](docs/README.md) · [GitOps repository](https://github.com/team-charlie-coderco1/golden-path-gitops) · [Architecture decisions](docs/decisions.md) · [Project brief](BRIEF.md)
 
-You've joined the platform team at Linkly, a scale-up with six product squads. Every new service takes about two weeks of tickets and waiting between teams.
+## Architecture
 
-The CTO has set one goal for the quarter: **a developer asks for a new service and, within 30 minutes, it's live on HTTPS with a dashboard. Any AWS resources it needs come through a reviewed pull request. No tickets, no clicking in the console.**
+[![Linkly architecture showing the developer request, container build, GitOps deployment and AWS infrastructure across three availability zones](images/golden-path-architecture.png)](images/golden-path-architecture.png)
 
-You build that paved road.
+[View the full-size diagram](images/golden-path-architecture.png)
 
----
+This repository manages AWS infrastructure, service requests and shared GitHub Actions workflows. The [GitOps repository](https://github.com/team-charlie-coderco1/golden-path-gitops) holds the Helm chart and environment values that Argo CD deploys to Amazon EKS in London.
 
-## Your job
+**Reading the diagram**
 
-**Monday: design it yourselves.** Research the problem, read [linkly/company.md](linkly/company.md) and [linkly/interviews.md](linkly/interviews.md), and design your own architecture. Think about *why* you need each piece, not just which tool to use. Submit your architecture diagram and your reasoning by **3pm on Tuesday**.
+The security gate and SBOM steps show the target design. The [build workflow](.github/workflows/build-and-push.yml) signs and verifies published images. Check the workflow version used by your service for the controls that run on each build.
 
-**Wednesday: we review it together.** At Wednesday's standup we give you feedback on your design and share our target architecture. From then on, every team builds on the target architecture, so all teams are marked on the same footing. Where your design was better, make the case.
+## Request a service
 
-**We need to see your decisions.** Every significant choice must be written down in your repo, with the options you considered and why you chose what you did. How you record them is up to you.
+Organisation members can open a [New service issue](https://github.com/team-charlie-coderco1/golden-path/issues/new?template=new-service.yml). Choose a unique name, the squad responsible for it, a language, a workload type and any AWS resources it needs.
 
----
+Here’s how the payments squad could request an orders API.
 
-## Must have
+| Field | Example | Options |
+|---|---|---|
+| Service name | `orders-api` | 3–30 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit. |
+| Squad | `payments` | The team responsible for the service |
+| Language | Go | Go or Python |
+| Workload | Web service | Web service or Worker |
+| AWS needs | S3 bucket | No additional resources, an S3 bucket or an SQS queue |
 
-- **The cluster:** EKS on AWS across 3 availability zones, a VPC with one NAT gateway, all built with Terraform using your own modules and remote state
-- **Pipelines:** GitHub Actions with OIDC, built from reusable workflows released with version tags
-- **One shared Helm chart** that every service uses, with values per service
-- **GitOps:** Argo CD ApplicationSets deploy every service from a GitOps repo. Nothing is deployed by hand
-- **HTTPS** on your own domain, with Traefik and cert-manager
-- **Per-service AWS permissions** with Pod Identity, scoped to that service's own resources
-- **Self-service AWS resources:** a developer asks for a queue or bucket in a pull request, the Terraform plan is posted on the PR, someone else approves, and merging applies it. The pipeline's permissions boundary stops it creating anything more powerful than itself
-- **A front door** developers use to create a new service themselves. What it is and how it works is your choice
-- **Package promotion:** each image is built once, then the same image is promoted from `dev` to `prod`. No rebuilding per environment
-- **Tagging:** every AWS resource is tagged with its team, service, environment and cost centre, so you can show what each team spends
-- **Supply chain security:** images are scanned and a critical vulnerability blocks the deploy, each image has an SBOM (a list of everything inside it), and third-party actions are pinned. Be ready to explain how you would add image signing
-- **Observability:** a Grafana dashboard and alerts for every service. *Optional:* application performance monitoring (APM) with tracing, for example OpenTelemetry, so you can follow a single request through your services
-- **Tear-down:** a script that removes everything between sessions and proves nothing is still billing
+Choose **Web service** for an HTTP endpoint. Choose **Worker** for background processing. A worker does not need a public hostname.
 
----
+### What happens after submission
 
-## The rules
+1. The front door validates the request and records progress in DynamoDB. A lease prevents concurrent requests for the same service from creating duplicate work.
+2. With repository creation enabled, the GitHub App creates the service repository from the [Go](https://github.com/team-charlie-coderco1/golden-path-go-template) or [Python](https://github.com/team-charlie-coderco1/golden-path-python-template) template.
+3. The workflow opens a GitOps pull request with development and production values for the shared Helm chart.
+4. With Terraform requests enabled, the workflow opens a shared infrastructure PR for the service’s ECR repository and publishing role. A bucket or queue request also creates separate infrastructure PRs for development and production.
+5. A second engineer reviews the plans. Approved infrastructure changes are applied when promoted to `main`. Argo CD reconciles merged GitOps changes into the cluster.
 
-- 4 weeks, a team of 5, **$200 of AWS** per team
-- AWS and Kubernetes
-- Everything in code, deployed by a pipeline. Nothing built by hand in the console
-- No long-lived AWS credentials
-- Tear down between work sessions
-- Architecture submitted by **3pm on Tuesday of week 1**
-- Working product on **Tuesday of week 4**, code freeze on **Sunday of week 4**
+Follow the links on the issue to review the generated changes. If a step fails, inspect the [workflow run](https://github.com/team-charlie-coderco1/golden-path/actions) and retry the same request after correcting the cause. The workflow checks existing work before continuing.
 
----
+Platform operators can also run [Front door](https://github.com/team-charlie-coderco1/golden-path/actions/workflows/front-door.yml) from `main`. The repository variables `CREATE_REPO` and `TERRAFORM_PRS` control repository creation and infrastructure PRs respectively.
 
-## What we mark
+## How the platform works
 
-- **Your design.** The architecture you submit on Tuesday, and how well you justify it
-- **It works.** Live, a new service goes from request to HTTPS in 30 minutes or less, with nothing done by hand
-- **Your front door is reliable.** Run it again and it doesn't create anything twice. A failed step retries, and a failed request picks up where it stopped. It keeps track of what it has already done
-- **It's safe.** A developer can't break other teams' services, run up the bill, or give themselves more access than they should have
-- **You delivered the must-haves.**
-- **You can defend it.** You can explain any decision and any file we point at
+| Component | Responsibility |
+|---|---|
+| GitHub Actions and Terraform | Validate requests, publish plans for review and apply approved infrastructure changes. GitHub obtains temporary AWS credentials through OIDC. |
+| Amazon VPC and EKS | Run development and production workloads in separate namespaces on private worker nodes across three availability zones in `eu-west-2`. A regional NAT gateway provides outbound access. |
+| AWS CodeBuild | Reach the Kubernetes API from the VPC to bootstrap Argo CD and remove Kubernetes resources during teardown. |
+| Argo CD and Helm | Generate service applications from GitOps configuration and reconcile the shared chart with each environment’s values. |
+| Route 53, ExternalDNS, Traefik and cert-manager | Publish service DNS records, route traffic through the shared load balancer and manage TLS certificates. |
+| EKS Pod Identity and IAM | Give workloads access to their own AWS resources. A permissions boundary limits the permissions service roles can receive. |
+| Prometheus and Grafana | Collect metrics, evaluate alert rules and display service dashboards. EBS CSI provisions monitoring storage. |
 
----
+## Build and release a service
 
-## Showcase
+### Publish the image
 
-On the platform rebuilt from frozen code, a team member creates a new service live and the room times it. Commits made by the live demo itself are exempt from the code freeze.
+Service repositories call the [reusable build and push workflow](.github/workflows/build-and-push.yml). Pull requests build the container for validation. Eligible pushes to the service’s `main` branch publish the image to its ECR repository.
 
----
+For `orders-api`, development and production share the repository `linkly-svc-orders-api`. The publisher uses the role `linkly-svc-orders-api-publish`. Application pods have separate permissions for runtime access.
 
-## Found a bug?
+The publishing job checks the ECR digest, signs newly published digests with Cosign using GitHub Actions OIDC and verifies the signature. Verification checks the expected workflow identity, issuer, caller repository and commit. A retry verifies an existing image without overwriting its immutable tag.
 
-If you spot a real bug in anything CoderCo provided, open a PR with screenshots of the bug, your fix, and the same scenario working after the fix. Good fixes stand out at grading time.
+A signature ties the digest to the signing identity. It does not tell you which packages the image contains or whether a critical vulnerability blocks deployment. For those checks, look for a software bill of materials (SBOM) and the scan result for the same digest. ECR scan-on-push alone does not block deployment.
 
-Everything else is on you. Good luck.
+See the [build guide](docs/build-and-push.md) for caller inputs, permissions and retry behaviour, and the [shared workflow guide](docs/shared-workflows.md) for versioning.
+
+### Verify development
+
+The first deployment can serve a placeholder image. A successful HTTPS response proves the route works. To check that your code is running, compare the published digest with the image ID in the development pod.
+
+For this example, open `services/orders-api/dev/values.yaml` in the GitOps repository and check the following.
+
+- The service build published its own image and verified the digest.
+- The development values reference the service’s ECR repository and the tested digest. The automated development update runs only when the caller supplies `dev-service` and publication succeeds.
+- The health probes match the application’s endpoints. Argo CD reports the service as **Synced** and **Healthy**.
+- For a web service, make a request over HTTPS and check request rate, error rate and latency in Grafana. For a worker, confirm that it processes a test message.
+
+### Promote to production
+
+Run [Promote Image](https://github.com/team-charlie-coderco1/golden-path/actions/workflows/promote-image.yml) from `main` with the service name and the exact SHA-256 digest tested in development. Review the resulting GitOps PR and confirm the production values reference the same image. After merge, check Argo CD health and the running image ID.
+
+Promotion reuses the tested image. To roll back, restore the last known good digest through a reviewed GitOps change. The [promotion and rollback guide](docs/image-promotion.md) includes the verification commands.
+
+## Operate the platform
+
+Start with the [platform setup guide](docs/README.md) for prerequisites, AWS account checks, Terraform versions and initial provisioning. Engineers use AWS IAM Identity Center. Workflows use short-lived OIDC credentials. Keep credentials, state and saved plan files out of Git.
+
+### Infrastructure changes
+
+For platform and service changes, open a feature PR into `develop`, review the Terraform plan and promote `develop` to `main` through a separate PR. Use a merge commit for promotion so the next comparison retains the shared history. The service pipeline expects one service stack per change. Bootstrap, OIDC and the persistent ledger follow the separate procedures in the [setup guide](docs/README.md).
+
+| Terraform directory | Scope |
+|---|---|
+| [bootstrap](terraform/bootstrap/README.md) | Remote state storage, bucket policies and budget |
+| [oidc](terraform/oidc/README.md) | GitHub trust, deployment roles and permission boundaries |
+| [persistent](terraform/persistent/) | DynamoDB request ledger retained between platform rebuilds |
+| [platform](terraform/platform/README.md) | VPC, EKS, cluster add-ons and CodeBuild projects |
+| [services](terraform/services/) | Shared image repositories and environment-specific AWS resources |
+| [modules](terraform/modules/) | Reusable VPC, EKS, IAM, Pod Identity, ECR, S3 and SQS components |
+
+Each deployed root needs its own remote state. For the example service, the shared stack uses `services/orders-api/shared/terraform.tfstate`. Environment-specific stacks use `dev` or `prod` in place of `shared`. Check that the root declares the S3 backend and that Terraform initialises the expected key. A missing backend warning needs investigation even if initialisation succeeds.
+
+### Check a running cluster
+
+After following the setup guide and confirming the intended AWS account and Kubernetes context, use these read-only checks.
+
+```bash
+kubectl config current-context
+kubectl get nodes
+kubectl get applications,applicationsets -n argocd
+kubectl get ingress -A
+kubectl get pods,pvc -n monitoring
+kubectl get servicemonitors,prometheusrules -A
+```
+
+Grafana and Prometheus use separate gp3 volumes of 5 GiB and 10 GiB respectively. Dashboards and alert rules come from Git. Check that the service dashboard contains recent data and that its rules are visible under the Prometheus data source in Grafana.
+
+### Tear down and verify
+
+Follow the [teardown procedure](docs/teardown.md). The approved destroy workflow runs Kubernetes cleanup through CodeBuild while the cluster controllers are still available. It checks load balancers and monitoring volumes before applying the platform destruction plan.
+
+Service stacks have independent state. Review their repositories, buckets, queues and roles separately. Agree what must be retained before emptying a repository or deleting data. The state bucket, OIDC foundation and request ledger survive normal platform teardown.
+
+Run these checks from the repository root with the intended AWS profile and region selected.
+
+```bash
+bash scripts/verify-clean.sh
+bash scripts/verify-clean.sh --only volumes
+```
+
+Record the results in the [teardown log](docs/teardown-log.md). The [verification guide](docs/verify-clean.md) explains the checks and their scope.
+
+## Troubleshooting
+
+| Symptom | First check |
+|---|---|
+| A service request stopped halfway through | Find the failed front-door step and the existing branches or PRs before retrying the same request. |
+| Terraform reports a missing backend | Check the root’s S3 declaration and effective state key before applying. |
+| The saved plan is stale | Inspect intervening changes and generate a fresh plan for review. |
+| CodeBuild fails before logs appear | Inspect the build phase contexts for network or IAM errors. |
+| The build passed but the service still shows the placeholder | Check the caller’s `dev-service` input, the GitOps PR and the running image digest. |
+| Grafana shows no traffic | Send a request to the service and inspect the Traefik scrape target, service labels and dashboard time range. |
+
+## Further reading
+
+- [Pipeline triggers, approvals and failure handling](docs/pipelines.md)
+- [Resource ownership and cost allocation](docs/TAGGING.md)
+- [Automation scripts and local tests](scripts/README.md)
+- [Linkly company background](linkly/company.md) and [engineering interviews](linkly/interviews.md)
+- [CoderCo simulation brief](BRIEF.md) and [project milestones](START-HERE.md)
