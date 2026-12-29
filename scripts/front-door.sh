@@ -6,7 +6,7 @@
 #   (FD-04)                          opens ONE pull request on the gitops repo that adds
 #                                    services/<name>/dev/values.yaml  and  services/<name>/prod/values.yaml
 #                                    (the layout the services ApplicationSet watches: one Argo app per folder)
-#   (FD-05, only if TERRAFORM_PRS=1 and AWS_NEEDS="S3 bucket")
+#   (FD-05, SVC-02, only if TERRAFORM_PRS=1 and AWS_NEEDS="S3 bucket" or "SQS queue")
 #                                    opens one Terraform pull request per environment on this repo
 #                                    (one folder per PR: that is what scripts/detect-service.sh accepts)
 # Run it twice with the same name and the second run creates nothing new.
@@ -27,8 +27,9 @@
 # Inputs (environment): SERVICE_NAME, TEAM, OWNER, GH_TOKEN
 # Optional: RUN_ID (default: GITHUB_RUN_ID)
 #   FAIL_AFTER=repo|repo-name|branch|dev-file|folder|terraform-dev   (test hook: stop with an error after that step)
-#   CREATE_REPO=1, TEMPLATE_REPO (default service-template-go), REPO_TOKEN, NEW_REPO_PRIVATE=true|false
-#   TERRAFORM_PRS=1, AWS_NEEDS ("S3 bucket" to ask for a bucket), PLATFORM_REPO (default GITHUB_REPOSITORY),
+#   CREATE_REPO=1, LANGUAGE (Go or Python), TEMPLATE_REPO (Go template, default service-template-go),
+#   TEMPLATE_REPO_PYTHON (default golden-path-python-template), REPO_TOKEN, NEW_REPO_PRIVATE=true|false
+#   TERRAFORM_PRS=1, AWS_NEEDS ("S3 bucket" or "SQS queue"), PLATFORM_REPO (default GITHUB_REPOSITORY),
 #   TF_BASE (default develop), AWS_ACCOUNT_ID
 #   ISSUE_NUMBER + ISSUE_TOKEN: post each step as a comment on the request issue
 #   (the issue is in this repo, GITHUB_REPOSITORY; the token only needs issues: write)
@@ -51,13 +52,25 @@ BRANCH="front-door/$SERVICE"
 
 # FD-03: repository from the template.
 CREATE_REPO="${CREATE_REPO:-}"
-TEMPLATE_REPO="${TEMPLATE_REPO:-service-template-go}"
+# LANGUAGE picks the template: Go (the default) or Python.
+LANGUAGE="${LANGUAGE:-Go}"
+case "$LANGUAGE" in
+  Python) TEMPLATE_REPO="${TEMPLATE_REPO_PYTHON:-golden-path-python-template}" ;;
+  *)      TEMPLATE_REPO="${TEMPLATE_REPO:-service-template-go}" ;;
+esac
 REPO_TOKEN="${REPO_TOKEN:-${GH_TOKEN:-}}"
 NEW_REPO_PRIVATE="${NEW_REPO_PRIVATE:-true}"
 
 # The template's own name appears in a few files. The repo-name step replaces it with the service's name.
-PLACEHOLDER_NAME="${PLACEHOLDER_NAME:-service-template-go}"
-NAME_FILES="${NAME_FILES:-go.mod .gitignore .dockerignore README.md}"
+# SENTINEL_FILE is a file every copy of the template has: the step waits for it to arrive.
+case "$LANGUAGE" in
+  Python) PLACEHOLDER_NAME="${PLACEHOLDER_NAME:-service-template-python}"
+          NAME_FILES="${NAME_FILES:-README.md app.py test_app.py .gitignore .dockerignore}"
+          SENTINEL_FILE=README.md ;;
+  *)      PLACEHOLDER_NAME="${PLACEHOLDER_NAME:-service-template-go}"
+          NAME_FILES="${NAME_FILES:-go.mod .gitignore .dockerignore README.md}"
+          SENTINEL_FILE=go.mod ;;
+esac
 
 # FD-05: Terraform PRs for the service's AWS needs.
 TERRAFORM_PRS="${TERRAFORM_PRS:-}"
@@ -65,7 +78,13 @@ AWS_NEEDS="${AWS_NEEDS:-}"
 PLATFORM_REPO="${PLATFORM_REPO:-${GITHUB_REPOSITORY:-$GITOPS_OWNER/golden-path}}"
 TF_BASE="${TF_BASE:-develop}"
 AWS_ACCOUNT_ID="${AWS_ACCOUNT_ID:-673664038538}"
-EXAMPLE_DIR="terraform/services/_example"
+EXAMPLE_ROOT="terraform/services/_example"
+EXAMPLE_DIR="$EXAMPLE_ROOT"        # the bucket example. The queue example is $EXAMPLE_ROOT/sqs
+TF_MARK="modules/service-s3"       # the line in main.tf that shows which kind of resource a folder holds
+TF_KIND="an S3 bucket"
+if [ "$AWS_NEEDS" = "SQS queue" ]; then
+  EXAMPLE_DIR="$EXAMPLE_ROOT/sqs"; TF_MARK="modules/service-sqs"; TF_KIND="an SQS queue and its dead-letter queue"
+fi
 
 # The first image is a placeholder that is already proven on the cluster (traefik/whoami),
 # so the service is live on HTTPS straight away. The service's own build replaces it later.
@@ -76,7 +95,7 @@ PLACEHOLDER_DIGEST="${PLACEHOLDER_DIGEST:-sha256:02d8fe035f170f91cbb5e458a57f4ce
 ENVIRONMENTS="dev prod"
 
 # Names of things that already exist, so a service can never be called one of them.
-RESERVED="root cert-manager traefik monitoring external-dns argocd default kube-system golden-path golden-path-gitops $TEMPLATE_REPO"
+RESERVED="root cert-manager traefik monitoring external-dns argocd default kube-system golden-path golden-path-gitops golden-path-go-template golden-path-python-template $TEMPLATE_REPO"
 
 TMP=$(mktemp -d)
 RUN_START=$(date +%s)
@@ -151,6 +170,7 @@ for r in $RESERVED; do [ "$SERVICE" = "$r" ] && die "'$(show "$SERVICE")' is a r
 [[ "$OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "OWNER is required (letters, numbers, - _ .)"
 [[ "$NEW_REPO_PRIVATE" =~ ^(true|false)$ ]] || die "NEW_REPO_PRIVATE must be true or false"
 [[ "$TEMPLATE_REPO" =~ ^[A-Za-z0-9._-]+$ ]] || die "TEMPLATE_REPO has characters that are not allowed"
+case "$LANGUAGE" in Go|Python) ;; *) die "the language '$(show "$LANGUAGE")' is not supported (Go or Python). Nothing was created." ;; esac
 [[ "$AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || die "AWS_ACCOUNT_ID must be 12 digits"
 
 # ---- 2. Take the lease.
@@ -235,14 +255,15 @@ step_repo() {
 # longer has the template's name is left alone, so a re-run changes nothing.
 step_repo_name() {
   [ "$CREATE_REPO" = 1 ] || return 0
-  local t=$SECONDS f mine="/repos/$GITOPS_OWNER/$SERVICE" changed="" kept="" tries sha text new
+  local t=$SECONDS f mine="/repos/$GITOPS_OWNER/$SERVICE" changed="" kept="" tries sha text new arrived=0
   for f in $NAME_FILES; do
     tries=0
-    while :; do   # GitHub fills a new repository in a moment after it answers, so wait for the file
+    while :; do   # GitHub fills a new repository in a moment after it answers, so wait for the first file
       API_TOKEN="$REPO_TOKEN" api GET "$mine/contents/$f"
-      if [ "$CODE" = 404 ] && [ "$tries" -lt 10 ]; then tries=$((tries + 1)); sleep "${REPO_POLL_SLEEP:-3}"; continue; fi
+      if [ "$CODE" = 404 ] && [ "$arrived" = 0 ] && [ "$tries" -lt 10 ]; then tries=$((tries + 1)); sleep "${REPO_POLL_SLEEP:-3}"; continue; fi
       break
     done
+    [ "$CODE" = 200 ] && arrived=1
     case $CODE in
       200) sha=$(jq -r '.sha' <<<"$RESP"); text=$(jq -r '.content' <<<"$RESP" | base64 -d)
            if [[ "$text" == *"$PLACEHOLDER_NAME"* ]]; then
@@ -252,7 +273,7 @@ step_repo_name() {
              [ "$CODE" = 200 ] || api_fail "updating $f in the new repository"
              changed="$changed $f"
            else kept="$kept $f"; fi ;;
-      404) [ "$f" = go.mod ] && die "the new repository has no go.mod, so the template did not arrive"
+      404) [ "$f" = "$SENTINEL_FILE" ] && die "the new repository has no $SENTINEL_FILE, so the template did not arrive"
            kept="$kept $f" ;;
       *)   api_fail "reading $f in the new repository" ;;
     esac
@@ -365,9 +386,11 @@ tf_main() {  # tf_main <env>  (prints main.tf)
 }
 
 tf_vars() {  # tf_vars <env>
+  local res="bucket_name = \"linkly-svc-$SERVICE-$1-$AWS_ACCOUNT_ID\""
+  [ "$AWS_NEEDS" = "SQS queue" ] && res="queue_name  = \"linkly-svc-$SERVICE-$1\""
   cat <<TFV
 # Created by the front door for $SERVICE ($1). No secrets here.
-bucket_name = "linkly-svc-$SERVICE-$1-$AWS_ACCOUNT_ID"
+$res
 
 default_tags = {
   Team        = "$TEAM"
@@ -386,13 +409,15 @@ step_terraform() {  # step_terraform <dev|prod>: one branch, four files and one 
   # Already on the base branch? Then it was done before. Leave it alone.
   api GET "$R/contents/$dir/main.tf?ref=$TF_BASE"
   case $CODE in
-    200) record "$step" "already on $TF_BASE" $((SECONDS - t)) 1; return 0 ;;
+    200) jq -r '.content' <<<"$RESP" | base64 -d | grep -q "$TF_MARK" \
+           || die "$dir is already on $TF_BASE for a different kind of AWS resource. Nothing was changed. Add the new resource to it by hand, in a pull request."
+         record "$step" "already on $TF_BASE" $((SECONDS - t)) 1; return 0 ;;
     404) ;;
     *)   api_fail "looking for $dir on $TF_BASE" ;;
   esac
 
   local main_tf
-  main_tf=$(tf_main "$env") || die "terraform/services/_example/main.tf is not in the shape the front door expects. Nothing was created for $env."
+  main_tf=$(tf_main "$env") || die "$EXAMPLE_DIR/main.tf is not in the shape the front door expects. Nothing was created for $env."
 
   api GET "$R/git/ref/heads/$br"
   case $CODE in
@@ -408,15 +433,19 @@ step_terraform() {  # step_terraform <dev|prod>: one branch, four files and one 
   local name content path
   # The plan runs "terraform init -lockfile=readonly", so each folder needs the example's lock file.
   local files="main.tf variables.tf versions.tf terraform.tfvars"
-  [ -f "$EXAMPLE_DIR/.terraform.lock.hcl" ] && files="$files .terraform.lock.hcl"
+  [ -f "$EXAMPLE_ROOT/.terraform.lock.hcl" ] && files="$files .terraform.lock.hcl"
   for name in $files; do
     path="$dir/$name"
     api GET "$R/contents/$path?ref=$br"
     case $CODE in
-      200) ;;
+      200) if [ "$name" = main.tf ]; then
+             jq -r '.content' <<<"$RESP" | base64 -d | grep -q "$TF_MARK" \
+               || die "$path on $br is for a different kind of AWS resource. Nothing was changed."
+           fi ;;
       404) case $name in
              main.tf)          content=$(printf '%s\n' "$main_tf" | base64 -w0) ;;
              terraform.tfvars) content=$(tf_vars "$env" | base64 -w0) ;;
+             .terraform.lock.hcl) content=$(base64 -w0 < "$EXAMPLE_ROOT/$name") ;;
              *)                content=$(base64 -w0 < "$EXAMPLE_DIR/$name") ;;
            esac
            api PUT "$R/contents/$path" \
@@ -432,9 +461,11 @@ step_terraform() {  # step_terraform <dev|prod>: one branch, four files and one 
   if [ "$(jq 'length' <<<"$RESP")" -gt 0 ]; then
     pr=$(jq -r '.[0].html_url' <<<"$RESP")
   else
-    local body="Added by the front door for \`$SERVICE\` ($env): an S3 bucket and the role that lets the service use it.
+    local res_line="Bucket: linkly-svc-$SERVICE-$env-$AWS_ACCOUNT_ID"
+    [ "$AWS_NEEDS" = "SQS queue" ] && res_line="Queue: linkly-svc-$SERVICE-$env (dead-letter queue: linkly-svc-$SERVICE-$env-dlq)"
+    local body="Added by the front door for \`$SERVICE\` ($env): $TF_KIND and the role that lets the service use it.
 
-Bucket: linkly-svc-$SERVICE-$env-$AWS_ACCOUNT_ID
+$res_line
 Role: linkly-svc-$SERVICE-$env-role (inside the service permissions boundary)
 Namespace and service account: $env / $SERVICE-$env
 
@@ -456,7 +487,7 @@ step_folder
 step_pull_request
 
 if [ "$TERRAFORM_PRS" = 1 ]; then
-  if [ "$AWS_NEEDS" = "S3 bucket" ]; then
+  if [ "$AWS_NEEDS" = "S3 bucket" ] || [ "$AWS_NEEDS" = "SQS queue" ]; then
     for env in $ENVIRONMENTS; do step_terraform "$env"; done
   else
     say "terraform: skipped, no AWS needs"
