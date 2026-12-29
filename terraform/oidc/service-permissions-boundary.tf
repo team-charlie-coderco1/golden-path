@@ -63,7 +63,9 @@ resource "aws_iam_policy" "service_boundary" {
           "ecr:UploadLayerPart",
           "ecr:CompleteLayerUpload",
           "ecr:PutImage",
-          "ecr:DescribeImages"
+          "ecr:DescribeImages",
+          "ecr:BatchGetImage",
+          "ecr:GetDownloadUrlForLayer"
         ]
 
         Resource = "arn:${data.aws_partition.service_boundary.partition}:ecr:eu-west-2:${data.aws_caller_identity.service_boundary.account_id}:repository/linkly-svc-*"

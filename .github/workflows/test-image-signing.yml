@@ -17,7 +17,7 @@ jobs:
 
     env:
       REGISTRY: 673664038538.dkr.ecr.eu-west-2.amazonaws.com
-      REPO: img-01-test
+      REPO: linkly-svc-img-01-test
 
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -28,7 +28,7 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
         with:
-          role-to-assume: arn:aws:iam::673664038538:role/team-charlie-img-01-publish
+          role-to-assume: arn:aws:iam::673664038538:role/linkly-svc-img-01-test-publish
           aws-region: eu-west-2
           allowed-account-ids: "673664038538"
 
