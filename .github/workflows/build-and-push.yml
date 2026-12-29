@@ -172,6 +172,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: image-artifact
+          merge-multiple: true
 
       - name: Load container image
         shell: bash
