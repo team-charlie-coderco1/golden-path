@@ -329,12 +329,14 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: image-artifact
+          merge-multiple: true
 
       - name: Download scanned image SBOM
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.build.outputs.sbom-artifact-id }}
           path: sbom-artifact
+          merge-multiple: true
 
       - name: Load container image
         env:

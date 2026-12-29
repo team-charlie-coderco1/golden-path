@@ -179,33 +179,26 @@ an existing unsigned image.
 If publishing succeeds but signing fails, investigate the
 original workflow run before attempting recovery.
 
-### Integration testing
+### Image signing validation
 
-The Test image signing workflow validates signing against an
-isolated ECR repository.
+Keyless image signing was tested against an isolated Amazon ECR
+repository using GitHub Actions OIDC and Cosign.
 
-Run the workflow after provisioning the test infrastructure.
-
-```bash
-gh workflow run test-image-signing.yml --ref main
-```
-
-| Scenario | Expected result |
+| Scenario | Result |
 |---|---|
-| Unsigned image | Verification fails |
-| Newly signed image | Verification succeeds |
-| Incorrect signing identity | Verification fails |
-| Incorrect repository annotation | Verification fails |
-| Correct identity and annotations | Verification succeeds |
+| Unsigned image | Rejected |
+| Incorrect signing identity | Rejected |
+| Incorrect repository annotation | Rejected |
+| Signed image with the expected identity and annotations | Verified |
 
-Each run builds a unique test image to prevent previous
-signatures from affecting the results.
+The shared build and push workflow was also tested using a service
+repository. The workflow built the container image, published it to
+ECR, signed the digest and verified the signature successfully.
 
-Test infrastructure is defined in
-`terraform/services/img-01-test/shared/` and provisioned through
-the Terraform Services pipeline, with its own Terraform state.
+Validation evidence:
 
-Remove temporary test infrastructure after validation.
+- [Image signing and rejection tests](https://github.com/team-charlie-coderco1/golden-path/actions/runs/52546668456)
+- [Service image build, publication and verification](https://github.com/team-charlie-coderco1/demo/actions/runs/52390072763)
 
 ### Related work
 
