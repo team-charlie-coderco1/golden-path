@@ -40,6 +40,7 @@ body:
       description: Only web services are supported for now.
       options:
         - Web service
+        - Worker
     validations:
       required: true
   - type: dropdown
