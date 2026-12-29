@@ -68,6 +68,23 @@ A signature ties the digest to the signing identity. It does not tell you which 
 
 See the [build guide](docs/build-and-push.md) for caller inputs, permissions and retry behaviour, and the [shared workflow guide](docs/shared-workflows.md) for versioning.
 
+### Container image security (CI-09)
+
+- Trivy scans every built service image before ECR publication.
+- CRITICAL findings block publishing and deployment.
+- HIGH and lower findings are reported but do not block.
+- Scanner failures and artifact integrity mismatches fail closed.
+- Successful builds generate a CycloneDX SBOM.
+- Published-image SBOMs are named using the registry digest.
+- Vulnerability exceptions require a date, reason and peer review.
+
+Performance: the local Go warm-cache scan took 0.730 seconds.
+The hosted Go scan and policy evaluation took approximately 11 seconds.
+Both observed durations were below the two-minute target.
+Incremental build overhead remains to be verified.
+
+See [container build and push documentation](docs/build-and-push.md).
+
 ### Verify development
 
 The first deployment can serve a placeholder image. A successful HTTPS response proves the route works. To check that your code is running, compare the published digest with the image ID in the development pod.
