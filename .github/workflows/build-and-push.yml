@@ -155,7 +155,10 @@ jobs:
 
           ACTUAL_SHA=$(git -C .golden-path-security rev-parse HEAD)
 
-          [[ "$ACTUAL_SHA" == "$EXPECTED_SHA" ]]
+          if ! [[ "$ACTUAL_SHA" == "$EXPECTED_SHA" ]]; then
+            echo "::error::Central security policy revision mismatch"
+            exit 1
+          fi
 
           echo "Verified central security policy: $ACTUAL_SHA"
 
@@ -211,7 +214,10 @@ jobs:
           IMAGE_ID=$(docker image inspect \
             --format '{{.Id}}' "service-build:${IMAGE_TAG}")
 
-          [[ "$IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if ! [[ "$IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid local image ID"
+            exit 1
+          fi
 
           DIGEST_NAME="${IMAGE_ID/:/-}"
           SBOM_FILE="$RUNNER_TEMP/sbom-local-config-${DIGEST_NAME}.cdx.json"
@@ -323,21 +329,36 @@ jobs:
         run: |
           set -euo pipefail
           docker load --input image-artifact/image.tar
-          [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
-          [[ "$EXPECTED_SBOM_SHA" =~ ^[a-f0-9]{64}$ ]]
+          if ! [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid expected image ID"
+            exit 1
+          fi
+          if ! [[ "$EXPECTED_SBOM_SHA" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid expected SBOM checksum"
+            exit 1
+          fi
 
           ACTUAL_IMAGE_ID=$(docker image inspect \
             --format '{{.Id}}' "service-build:${IMAGE_TAG}")
 
-          [[ "$ACTUAL_IMAGE_ID" == "$EXPECTED_IMAGE_ID" ]]
+          if ! [[ "$ACTUAL_IMAGE_ID" == "$EXPECTED_IMAGE_ID" ]]; then
+            echo "::error::Loaded image differs from scanned image"
+            exit 1
+          fi
 
           SBOM_FILE="sbom-artifact/sbom-local-config-${EXPECTED_IMAGE_ID/:/-}.cdx.json"
 
-          test -s "$SBOM_FILE"
+          if ! test -s "$SBOM_FILE"; then
+            echo "::error::SBOM missing or empty"
+            exit 1
+          fi
 
           ACTUAL_SBOM_SHA=$(sha256sum "$SBOM_FILE" | cut -d ' ' -f1)
 
-          [[ "$ACTUAL_SBOM_SHA" == "$EXPECTED_SBOM_SHA" ]]
+          if ! [[ "$ACTUAL_SBOM_SHA" == "$EXPECTED_SBOM_SHA" ]]; then
+            echo "::error::SBOM checksum mismatch"
+            exit 1
+          fi
 
           echo "Verified scanned image and SBOM artifact."
 
@@ -453,8 +474,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
-          [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if ! [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid registry digest"
+            exit 1
+          fi
+          if ! [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid expected image ID"
+            exit 1
+          fi
 
           aws ecr batch-get-image \
             --region "$AWS_REGION" \
@@ -477,7 +504,10 @@ jobs:
 
           ACTUAL_DIGEST="sha256:$(sha256sum registry-manifest.json | cut -d ' ' -f1)"
 
-          [[ "$ACTUAL_DIGEST" == "$DIGEST" ]]
+          if ! [[ "$ACTUAL_DIGEST" == "$DIGEST" ]]; then
+            echo "::error::Registry manifest digest mismatch"
+            exit 1
+          fi
 
           jq -e --arg expected "$EXPECTED_IMAGE_ID" '
             .schemaVersion == 2 and
