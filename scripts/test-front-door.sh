@@ -319,6 +319,8 @@ out2=$(fdx wrk w2 "" WORKLOAD=Worker 2>&1) || { echo "$out2"; fail "the worker r
 ok "worker re-run: all steps skipped"
 v=$(state '.contents["front-door/orders:services/orders/dev/values.yaml"]' | base64 -d)
 grep -q "^probes:" <<<"$v" && ! grep -q "^workload:" <<<"$v" || fail "a web service's values changed"
+grep -q "^    path: /healthz$" <<<"$v" && grep -q "^    path: /readyz$" <<<"$v" || fail "a web service's probes are not /healthz and /readyz"
+grep -q "path: /health$" <<<"$v" && fail "a web service still has the old /health probe path"
 ok "a web service's values are unchanged (probes, no workload line)"
 CREATE_REPO=1 issue_try 14 wkr1; [ "$LAST_RC" = 0 ] || { show_last; fail "the worker issue failed"; }
 comments 14 | grep -q "no web address" || fail "the issue comment for a worker should say it has no web address"

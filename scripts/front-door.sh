@@ -336,9 +336,9 @@ image:
 port: 8080
 probes:
   liveness:
-    path: /health
+    path: /healthz
   readiness:
-    path: /health
+    path: /readyz
 env:
   WHOAMI_PORT_NUMBER: "8080"
 YAML
