@@ -172,9 +172,12 @@ for e in dev prod; do
   V=$(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/terraform.tfvars\"]" | base64 -d)
   grep -q "^bucket_name = \"linkly-svc-vault-$e-673664038538\"$" <<<"$V" || fail "$e tfvars has the wrong bucket name, or is not formatted the way terraform fmt wants"
   grep -q "Service     = \"vault\"" <<<"$V" && grep -q "Environment = \"$e\"" <<<"$V" && grep -q "Team        = \"payments\"" <<<"$V" || fail "$e tfvars has the wrong tags"
-  for f in variables.tf versions.tf; do
-    diff <(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/$f\"]" | base64 -d) "terraform/services/_example/$f" >/dev/null || fail "$e $f differs from the example"
-  done
+  diff <(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/variables.tf\"]" | base64 -d) "terraform/services/_example/variables.tf" >/dev/null || fail "$e variables.tf differs from the example"
+  VT=$(state ".contents[\"front-door/vault-tf-$e:terraform/services/vault/$e/versions.tf\"]" | base64 -d)
+  grep -q "^    key          = \"services/vault/$e/terraform.tfstate\"$" <<<"$VT" || fail "$e versions.tf has the wrong state key"
+  grep -q 'backend "s3"' <<<"$VT" || fail "$e versions.tf has no backend block"
+  grep -q example-service <<<"$VT" && fail "$e versions.tf still has the placeholder key"
+  diff <(printf '%s\n' "$VT") <(sed "s|services/example-service/example-env/|services/vault/$e/|" terraform/services/_example/versions.tf) >/dev/null || fail "$e versions.tf differs from the example by more than the key"
 done
 ok "vault: 2 Terraform PRs to develop, one folder each, the example's files each, names and tags filled in"
 S="front-door/vault-tf-shared:terraform/services/vault/shared"
@@ -184,9 +187,11 @@ grep -q 'source *= "../../../modules/service-ecr"' <<<"$M" || fail "shared main.
 grep -q '"\.\./\.\./modules/' <<<"$M" && fail "shared main.tf has a module path one level too short"
 V=$(state ".contents[\"$S/terraform.tfvars\"]" | base64 -d)
 grep -q 'service_name = "vault"' <<<"$V" && grep -q 'Environment = "shared"' <<<"$V" || fail "shared tfvars is wrong"
-for f in variables.tf versions.tf; do
-  diff <(state ".contents[\"$S/$f\"]" | base64 -d) "terraform/services/_example/ecr/$f" >/dev/null || fail "shared $f differs from the image repository example"
-done
+diff <(state ".contents[\"$S/variables.tf\"]" | base64 -d) "terraform/services/_example/ecr/variables.tf" >/dev/null || fail "shared variables.tf differs from the image repository example"
+VT=$(state ".contents[\"$S/versions.tf\"]" | base64 -d)
+grep -q "^    key          = \"services/vault/shared/terraform.tfstate\"$" <<<"$VT" || fail "shared versions.tf has the wrong state key"
+grep -q example-service <<<"$VT" && fail "shared versions.tf still has the placeholder key"
+diff <(printf '%s\n' "$VT") <(sed "s|services/example-service/example-env/|services/vault/shared/|" terraform/services/_example/ecr/versions.tf) >/dev/null || fail "shared versions.tf differs from the example by more than the key"
 ok "vault: the shared PR holds the image repository (service-ecr), its tfvars and example files"
 out=$(fdx vault t2 "" TERRAFORM_PRS=1 AWS_NEEDS="S3 bucket" 2>&1) || { echo "$out"; fail "re-run failed"; }
 [ $(( $(state '.pulls') - P0 )) = 4 ] || fail "the re-run opened another PR"
@@ -231,9 +236,11 @@ for e in dev prod; do
   V=$(state ".contents[\"$B/terraform.tfvars\"]" | base64 -d)
   grep -q "^queue_name = \"linkly-svc-queued-$e\"$" <<<"$V" || fail "$e terraform.tfvars has the wrong queue name, or is not formatted the way terraform fmt wants (one space before =)"
   grep -q "bucket_name" <<<"$V" && fail "$e terraform.tfvars has a bucket name"
-  for f in variables.tf versions.tf; do
-    diff <(state ".contents[\"$B/$f\"]" | base64 -d) "terraform/services/_example/sqs/$f" >/dev/null || fail "$e $f differs from the queue example"
-  done
+  diff <(state ".contents[\"$B/variables.tf\"]" | base64 -d) "terraform/services/_example/sqs/variables.tf" >/dev/null || fail "$e variables.tf differs from the queue example"
+  VT=$(state ".contents[\"$B/versions.tf\"]" | base64 -d)
+  grep -q "^    key          = \"services/queued/$e/terraform.tfstate\"$" <<<"$VT" || fail "$e versions.tf has the wrong state key"
+  grep -q example-service <<<"$VT" && fail "$e versions.tf still has the placeholder key"
+  diff <(printf '%s\n' "$VT") <(sed "s|services/example-service/example-env/|services/queued/$e/|" terraform/services/_example/sqs/versions.tf) >/dev/null || fail "$e versions.tf differs from the queue example by more than the key"
   if [ -f terraform/services/_example/.terraform.lock.hcl ]; then
     state ".contents[\"$B/.terraform.lock.hcl\"]" | grep -q . || fail "$e has no lock file"
   fi
