@@ -106,6 +106,14 @@ jobs:
           terraform init -backend=false -input=false -lockfile=readonly
           terraform validate
 
+      - name: Validate example queue service
+        if: inputs.working-directory == ''
+        working-directory: terraform/services/_example/sqs
+        run: |
+          terraform fmt -check
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+
       - name: Verify required platform configuration
         env:
           WORKING_DIRECTORY: ${{ inputs.working-directory || 'terraform/platform' }}

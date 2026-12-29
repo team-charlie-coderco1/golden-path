@@ -6,7 +6,7 @@
 #   CREATE_REPO=true     FD-03: also create the service's repository from the template.
 #                        Uses the same front door App, with a token limited to creating repositories.
 #                        The App must be installed on all repositories of the org (a new repo is not on a list yet).
-#   TERRAFORM_PRS=true   FD-05: when the form asks for an S3 bucket, open the Terraform pull requests.
+#   TERRAFORM_PRS=true   FD-05: when the form asks for an S3 bucket or an SQS queue, open the Terraform pull requests.
 #                        Needs the front door App to be installed on this repo (contents and pull requests: write).
 # Optional variable TEMPLATE_REPO (default service-template-go).
 name: Front door (issue)

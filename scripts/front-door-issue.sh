@@ -46,9 +46,10 @@ if [ "$workload" != "Web service" ]; then reply "Stopped: only web services are 
 if [ "$lang" != "Go" ]; then reply "Stopped: only Go is supported. Nothing was created."; exit 1; fi
 
 note=""
-if [ "$aws_needs" = "S3 bucket" ]; then
+if [ "$aws_needs" = "S3 bucket" ] || [ "$aws_needs" = "SQS queue" ]; then
+  thing=bucket; [ "$aws_needs" = "SQS queue" ] && thing=queue
   if [ "${TERRAFORM_PRS:-}" = 1 ]; then
-    note="Terraform pull requests for the bucket (dev and prod) will be opened for review. Nothing is created in AWS until they reach main."
+    note="Terraform pull requests for the $thing (dev and prod) will be opened for review. Nothing is created in AWS until they reach main."
   else
     note="AWS resources are not created yet, so this request only creates the service."
   fi
