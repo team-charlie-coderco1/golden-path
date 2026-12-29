@@ -78,7 +78,9 @@ data "aws_iam_policy_document" "publish" {
       "ecr:UploadLayerPart",
       "ecr:CompleteLayerUpload",
       "ecr:PutImage",
-      "ecr:DescribeImages"
+      "ecr:DescribeImages",
+      "ecr:BatchGetImage",
+      "ecr:GetDownloadUrlForLayer"
     ]
 
     resources = [module.repository.repository_arn]

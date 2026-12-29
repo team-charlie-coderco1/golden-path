@@ -201,8 +201,9 @@ gh workflow run test-image-signing.yml --ref main
 Each run builds a unique test image to prevent previous
 signatures from affecting the results.
 
-Test infrastructure is defined in `tests/image-signing/terraform`
-and uses a separate Terraform state.
+Test infrastructure is defined in
+`terraform/services/img-01-test/shared/` and provisioned through
+the Terraform Services pipeline, with its own Terraform state.
 
 Remove temporary test infrastructure after validation.
 
