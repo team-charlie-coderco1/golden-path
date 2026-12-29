@@ -10,9 +10,9 @@ def form(name,squad="payments",lang="Go",wl="Web service",aws="None"):
 def issue(body,assoc="MEMBER",labels=("new-service",),state="open",login="aamir"):
     return {"body":body,"author_association":assoc,"labels":[{"name":l} for l in labels],"state":state,"user":{"login":login}}
 S = {"issues":{1:issue(form("orders")),2:issue(form("stranger"),assoc="NONE"),3:issue(form("Bad_Name!`@everyone")),
-   4:issue(form("nolabel"),labels=()),5:issue(form("worker1",wl="Worker")),6:issue(form("search",aws="S3 bucket")),
+   4:issue(form("nolabel"),labels=()),5:issue(form("worker1",wl="Scheduled job")),6:issue(form("search",aws="S3 bucket")),
    7:issue(form("billing")),8:issue(form("traefik")),9:issue(form("invoices")),
-   10:issue(form("vault",aws="S3 bucket")),11:issue(form("plain",aws="No AWS resources")),12:issue(form("pyplain",lang="Python",aws="No AWS resources")),13:issue(form("rustplain",lang="Rust",aws="No AWS resources"))},"comments":{},
+   10:issue(form("vault",aws="S3 bucket")),11:issue(form("plain",aws="No AWS resources")),12:issue(form("pyplain",lang="Python",aws="No AWS resources")),13:issue(form("rustplain",lang="Rust",aws="No AWS resources")),14:issue(form("bgjob",wl="Worker",aws="No AWS resources"))},"comments":{},
    "refs": {"heads/main": "a"*40, "heads/develop": "b"*40}, "files": {}, "pulls": [], "calls": [],
    # repositories that already exist: the template, one that is not from the template, and the platform repos
    "repos": {"service-template-go": {"is_template": True}, "golden-path-python-template": {"is_template": True}, "foreign": {}, "golden-path": {}, "golden-path-gitops": {}}}
