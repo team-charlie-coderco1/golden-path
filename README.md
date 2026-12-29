@@ -14,10 +14,6 @@ The target for a new web service is **a working HTTPS endpoint and a Grafana das
 
 This repository manages AWS infrastructure, service requests and shared GitHub Actions workflows. The [GitOps repository](https://github.com/team-charlie-coderco1/golden-path-gitops) holds the Helm chart and environment values that Argo CD deploys to Amazon EKS in London.
 
-**Reading the diagram**
-
-The security gate and SBOM steps show the target design. The [build workflow](.github/workflows/build-and-push.yml) signs and verifies published images. Check the workflow version used by your service for the controls that run on each build.
-
 ## Request a service
 
 Organisation members can open a [New service issue](https://github.com/team-charlie-coderco1/golden-path/issues/new?template=new-service.yml). Choose a unique name, the squad responsible for it, a language, a workload type and any AWS resources it needs.
