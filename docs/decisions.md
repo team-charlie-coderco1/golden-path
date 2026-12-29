@@ -561,7 +561,73 @@ GitOps-based management, controlled retention and appropriate resource limits re
 - Permission changes wait for someone with the right access.
 
 ---
+
+## 11. Container Image Signing
+
+**Date:** 28 December 2026
+
+**Status:** Accepted
+
+**Decision**
+
+Adopt keyless container image signing using Sigstore Cosign
+and GitHub Actions OIDC within the reusable build and push
+workflow.
+
+Sign the immutable image digest after publishing to Amazon ECR.
+Store the signature alongside the image and verify it before
+the publishing job completes.
+
+**Reasoning**
+
+An image digest identifies the exact container image content.
+It does not independently establish which workflow signed it.
+
+Keyless signing allows the platform to verify the signing
+identity without managing long-lived signing keys.
+
+The existing GitHub Actions OIDC configuration and Amazon ECR
+infrastructure provide the authentication and registry
+capabilities needed for this approach.
+
+Integrating signing into the shared workflow provides consistent
+behaviour across service repositories and reduces configuration
+required from developers.
+
+**Alternatives considered**
+
+| Option | Benefit | Drawback |
+|---|---|---|
+| Immutable image digests alone | Simple and already available | No independent signing identity |
+| Cosign with managed signing keys | Explicit control over signing keys | Additional key storage and rotation |
+| Keyless Cosign signing | Short-lived credentials and workflow identity | Dependency on external signing services |
+
+**Trade-offs**
+
+- No long-lived signing keys to store or rotate.
+- Service repositories share a consistent signing process.
+- Verification introduces an additional dependency during publishing.
+- Incorrect identity configuration can block legitimate builds.
+- Signing metadata may be recorded in a public transparency log.
+
+**Validation**
+
+Verify successful signing and signature retrieval using an isolated
+ECR repository.
+
+Confirm that unsigned images, incorrect signing identities and
+incorrect repository annotations fail verification.
+
+**Related work**
+
+- SPK-03: Container image signing investigation.
+- IMG-01: Keyless image signing and verification.
+
+Further implementation details are available in
+[supply-chain.md](supply-chain.md).
+
 ---
+
 ## 1. Developer Self-Service
 
 GitHub Actions will act as the developer front door using the `workflow_dispatch` trigger.
