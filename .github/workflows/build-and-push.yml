@@ -154,9 +154,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          ACTUAL_SHA=$(git -C .golden-path-security rev-parse HEAD)
+          # Resolve annotated tags to their underlying commit.
+          EXPECTED_COMMIT=$(git -C .golden-path-security rev-parse --verify "${EXPECTED_SHA}^{commit}")
+          ACTUAL_SHA=$(git -C .golden-path-security rev-parse --verify HEAD)
 
-          if ! [[ "$ACTUAL_SHA" == "$EXPECTED_SHA" ]]; then
+          if ! [[ "$ACTUAL_SHA" == "$EXPECTED_COMMIT" ]]; then
             echo "::error::Central security policy revision mismatch"
             exit 1
           fi
