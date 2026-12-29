@@ -78,35 +78,10 @@ See the [build guide](docs/build-and-push.md) for caller inputs, permissions and
 - Published-image SBOMs are named using the registry digest.
 - Vulnerability exceptions require a date, reason and peer review.
 
-#### Local validation — 29 December 2026
-
-| Measurement | Result |
-|---|---|
-| Go warm-cache scan | 0.730 seconds |
-| Go critical findings | 0 - PASS |
-| Debian critical findings | 17 - BLOCKED |
-| Vulnerability database unavailable | BLOCKED |
-| Go SBOM components | 3 |
-| Debian SBOM OS packages | 84 |
-| Automated regression tests | 45/45 passed |
-
-#### GitHub Actions integration validation
-
-| Test | Result |
-|---|---|
-| Go template vulnerability gate | PASS - zero CRITICAL findings |
-| Outdated Debian image | BLOCKED - 17 CRITICAL findings |
-| Go scan action and policy evaluation | Approximately 11 seconds |
-| Complete Go test workflow | 49 seconds |
-| CycloneDX SBOM artifact | Downloaded and inspected |
-| Negative test report | Uploaded and downloaded |
-
-- [Successful Go workflow](https://github.com/team-charlie-coderco1/golden-path-go-template/actions/runs/52624465127)
-- [Expected vulnerability rejection](https://github.com/team-charlie-coderco1/golden-path-go-template/actions/runs/52624899316)
-
-The observed scan duration meets the two-minute target.
-Incremental build overhead, live ECR publication and
-registry-digest SBOM retrieval remain to be verified.
+Performance: the local Go warm-cache scan took 0.730 seconds.
+The hosted Go scan and policy evaluation took approximately 11 seconds.
+Both observed durations were below the two-minute target.
+Incremental build overhead remains to be verified.
 
 See [container build and push documentation](docs/build-and-push.md).
 
