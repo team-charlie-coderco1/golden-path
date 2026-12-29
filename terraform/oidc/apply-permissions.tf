@@ -72,6 +72,26 @@ resource "aws_iam_role_policy" "apply_provisioning" {
         }
       },
       {
+        Sid    = "ServiceQueueManagement"
+        Effect = "Allow"
+        Action = [
+          "sqs:CreateQueue",
+          "sqs:DeleteQueue",
+          "sqs:GetQueueAttributes",
+          "sqs:GetQueueUrl",
+          "sqs:SetQueueAttributes",
+          "sqs:ListQueueTags",
+          "sqs:TagQueue",
+          "sqs:UntagQueue"
+        ]
+        Resource = "arn:aws:sqs:eu-west-2:673664038538:linkly-svc-*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = "eu-west-2"
+          }
+        }
+      },
+      {
         Sid    = "NetworkProvisioning"
         Effect = "Allow"
         Action = [
