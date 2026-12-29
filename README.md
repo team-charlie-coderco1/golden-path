@@ -58,32 +58,19 @@ Platform operators can also run [Front door](https://github.com/team-charlie-cod
 
 ### Publish the image
 
-Service repositories call the [reusable build and push workflow](.github/workflows/build-and-push.yml). Pull requests build the container for validation. Eligible pushes to the service’s `main` branch publish the image to its ECR repository.
+Service repositories call the reusable [build and push workflow](.github/workflows/build-and-push.yml). Pull requests build and scan the container for validation. Eligible pushes to the service’s `main` branch publish the image to Amazon ECR.
 
 For `orders-api`, development and production share the repository `linkly-svc-orders-api`. The publisher uses the role `linkly-svc-orders-api-publish`. Application pods have separate permissions for runtime access.
 
+Before publication, Trivy scans the image for vulnerabilities. CRITICAL findings without an approved exception block publication. Scanner failures and integrity mismatches also stop the pipeline. HIGH and lower-severity findings are reported for review without blocking publication.
+
+During validation, the Go image scan and policy evaluation took approximately 11 seconds on a GitHub-hosted runner. Incremental build overhead remains to be verified.
+
+Successful builds generate a CycloneDX software bill of materials (SBOM) listing the packages identified in the image. Published SBOMs are associated with the immutable registry digest.
+
 The publishing job checks the ECR digest, signs newly published digests with Cosign using GitHub Actions OIDC and verifies the signature. Verification checks the expected workflow identity, issuer, caller repository and commit. A retry verifies an existing image without overwriting its immutable tag.
 
-A signature ties the digest to the signing identity. It does not tell you which packages the image contains or whether a critical vulnerability blocks deployment. For those checks, look for a software bill of materials (SBOM) and the scan result for the same digest. ECR scan-on-push alone does not block deployment.
-
-See the [build guide](docs/build-and-push.md) for caller inputs, permissions and retry behaviour, and the [shared workflow guide](docs/shared-workflows.md) for versioning.
-
-### Container image security (CI-09)
-
-- Trivy scans every built service image before ECR publication.
-- CRITICAL findings block publishing and deployment.
-- HIGH and lower findings are reported but do not block.
-- Scanner failures and artifact integrity mismatches fail closed.
-- Successful builds generate a CycloneDX SBOM.
-- Published-image SBOMs are named using the registry digest.
-- Vulnerability exceptions require a date, reason and peer review.
-
-Performance: the local Go warm-cache scan took 0.730 seconds.
-The hosted Go scan and policy evaluation took approximately 11 seconds.
-Both observed durations were below the two-minute target.
-Incremental build overhead remains to be verified.
-
-See [container build and push documentation](docs/build-and-push.md).
+See the [build guide](docs/build-and-push.md) for caller inputs, permissions, vulnerability exceptions and retry behaviour, and the [shared workflow guide](docs/shared-workflows.md) for versioning.
 
 ### Verify development
 
