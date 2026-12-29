@@ -64,13 +64,19 @@ class TestSBOMIntegrity(unittest.TestCase):
             "components": [{"name": "test-package"}],
         }))
 
+        (self.root / "image-artifact").mkdir()
+        self.archive = self.root / "image-artifact" / "image.tar"
+        self.archive.write_bytes(b"scanned image archive")
+        self.archive_sha = sha256(self.archive.read_bytes())
+        self.load_marker = self.root / "docker-loaded"
+
         self.sbom_sha = sha256(self.sbom.read_bytes())
         self.digest = self.registry_response(IMAGE_ID)
 
         self.mock("docker", """#!/bin/bash
 case "$1" in
-  load) exit 0 ;;
-  image) printf '%s\\n' "$MOCK_IMAGE_ID" ;;
+  load) touch "$MOCK_LOAD_MARKER" ;;
+  image) [ "$MOCK_IMAGE_PRESENT" = "1" ] ;;
   *) exit 99 ;;
 esac
 """)
@@ -130,7 +136,9 @@ print(hashlib.sha256(p.read_bytes()).hexdigest(), p)
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "EXPECTED_IMAGE_ID": IMAGE_ID,
             "EXPECTED_SBOM_SHA": self.sbom_sha,
-            "MOCK_IMAGE_ID": IMAGE_ID,
+            "MOCK_IMAGE_PRESENT": "1",
+            "MOCK_LOAD_MARKER": str(self.load_marker),
+            "EXPECTED_ARCHIVE_SHA": self.archive_sha,
             "MOCK_AWS_FAIL": "0",
             "MOCK_RESPONSE": str(self.response),
             "DIGEST": self.digest,
@@ -168,11 +176,27 @@ print(hashlib.sha256(p.read_bytes()).hexdigest(), p)
             self.run_step("Load container image")
         )
 
-    def test_wrong_local_image_blocks(self):
+    def test_missing_loaded_tag_blocks(self):
         self.assert_blocked(self.run_step(
             "Load container image",
-            MOCK_IMAGE_ID=OTHER_ID,
+            MOCK_IMAGE_PRESENT="0",
         ))
+
+    def test_tampered_image_archive_blocks_before_load(self):
+        self.archive.write_bytes(b"tampered")
+        self.assert_blocked(self.run_step("Load container image"))
+        self.assertFalse(self.load_marker.exists())
+
+    def test_missing_image_archive_blocks_before_load(self):
+        self.archive.unlink()
+        self.assert_blocked(self.run_step("Load container image"))
+        self.assertFalse(self.load_marker.exists())
+
+    def test_invalid_archive_checksum_blocks_before_load(self):
+        self.assert_blocked(self.run_step(
+            "Load container image", EXPECTED_ARCHIVE_SHA="invalid",
+        ))
+        self.assertFalse(self.load_marker.exists())
 
     def test_tampered_sbom_blocks(self):
         self.sbom.write_text("modified content")

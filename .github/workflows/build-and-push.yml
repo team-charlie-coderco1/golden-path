@@ -57,7 +57,8 @@ jobs:
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       image-tag: ${{ env.IMAGE_TAG }}
-      image-id: ${{ steps.sbom.outputs.image-id }}
+      image-id: ${{ steps.archive.outputs.image-id }}
+      archive-sha256: ${{ steps.archive.outputs.sha256 }}
       sbom-artifact-id: ${{ steps.upload-sbom.outputs.artifact-id }}
       sbom-sha256: ${{ steps.sbom.outputs.sbom-sha256 }}
 
@@ -162,15 +163,24 @@ jobs:
 
           echo "Verified central security policy: $ACTUAL_SHA"
 
+      - name: Prepare image archive
+        id: archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker save --output "$RUNNER_TEMP/image.tar" "service-build:${IMAGE_TAG}"
+          IMAGE_ID=$(python3 .golden-path-security/security/image-config.py "$RUNNER_TEMP/image.tar" "service-build:${IMAGE_TAG}")
+          ARCHIVE_SHA=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d ' ' -f1)
+          echo "image-id=$IMAGE_ID" >> "$GITHUB_OUTPUT"
+          echo "sha256=$ARCHIVE_SHA" >> "$GITHUB_OUTPUT"
+
       - name: Scan container vulnerabilities
         id: trivy-scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        env:
-          TRIVY_IMAGE_SRC: docker
         with:
           version: v0.77.0
           scan-type: image
-          image-ref: service-build:${{ env.IMAGE_TAG }}
+          input: ${{ runner.temp }}/image.tar
           scanners: vuln
           vuln-type: os,library
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
@@ -183,12 +193,11 @@ jobs:
           trivyignores: .golden-path-security/security/.trivyignore
 
       - name: Enforce vulnerability policy
+        env:
+          IMAGE_ID: ${{ steps.archive.outputs.image-id }}
         shell: bash
         run: |
           set -euo pipefail
-
-          IMAGE_ID=$(docker image inspect \
-            --format '{{.Id}}' "service-build:${IMAGE_TAG}")
 
           python3 .golden-path-security/security/trivy-gate.py \
             "$RUNNER_TEMP/trivy-report.json" \
@@ -207,12 +216,11 @@ jobs:
 
       - name: Generate CycloneDX SBOM
         id: sbom
+        env:
+          IMAGE_ID: ${{ steps.archive.outputs.image-id }}
         shell: bash
         run: |
           set -euo pipefail
-
-          IMAGE_ID=$(docker image inspect \
-            --format '{{.Id}}' "service-build:${IMAGE_TAG}")
 
           if ! [[ "$IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "::error::Invalid local image ID"
@@ -241,6 +249,18 @@ jobs:
 
           echo "Generated SBOM for local image ID: $IMAGE_ID"
 
+      - name: Verify scanned image archive
+        env:
+          EXPECTED_ARCHIVE_SHA: ${{ steps.archive.outputs.sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d ' ' -f1)
+          if ! [[ "$ACTUAL_SHA" == "$EXPECTED_ARCHIVE_SHA" ]]; then
+            echo "::error::Scanned image archive changed"
+            exit 1
+          fi
+
       - name: Upload local image SBOM
         id: upload-sbom
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -249,18 +269,6 @@ jobs:
           path: ${{ steps.sbom.outputs.file }}
           if-no-files-found: error
           retention-days: 90
-
-      - name: Save container image
-        if: >-
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          !github.event.repository.is_template &&
-          github.repository != 'team-charlie-coderco1/golden-path-go-template' &&
-          github.repository != 'team-charlie-coderco1/golden-path-python-template'
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker save "service-build:${IMAGE_TAG}" -o image.tar
 
       - name: Upload container image
         if: >-
@@ -273,7 +281,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: container-image-${{ github.run_id }}-${{ github.run_attempt }}
-          path: image.tar
+          path: ${{ runner.temp }}/image.tar
           if-no-files-found: error
           retention-days: 1
 
@@ -325,10 +333,10 @@ jobs:
         env:
           EXPECTED_IMAGE_ID: ${{ needs.build.outputs.image-id }}
           EXPECTED_SBOM_SHA: ${{ needs.build.outputs.sbom-sha256 }}
+          EXPECTED_ARCHIVE_SHA: ${{ needs.build.outputs.archive-sha256 }}
         shell: bash
         run: |
           set -euo pipefail
-          docker load --input image-artifact/image.tar
           if ! [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "::error::Invalid expected image ID"
             exit 1
@@ -338,11 +346,14 @@ jobs:
             exit 1
           fi
 
-          ACTUAL_IMAGE_ID=$(docker image inspect \
-            --format '{{.Id}}' "service-build:${IMAGE_TAG}")
+          if ! [[ "$EXPECTED_ARCHIVE_SHA" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid expected image archive checksum"
+            exit 1
+          fi
 
-          if ! [[ "$ACTUAL_IMAGE_ID" == "$EXPECTED_IMAGE_ID" ]]; then
-            echo "::error::Loaded image differs from scanned image"
+          ACTUAL_ARCHIVE_SHA=$(sha256sum image-artifact/image.tar | cut -d ' ' -f1)
+          if ! [[ "$ACTUAL_ARCHIVE_SHA" == "$EXPECTED_ARCHIVE_SHA" ]]; then
+            echo "::error::Image archive checksum mismatch"
             exit 1
           fi
 
@@ -359,6 +370,9 @@ jobs:
             echo "::error::SBOM checksum mismatch"
             exit 1
           fi
+
+          docker load --input image-artifact/image.tar
+          docker image inspect "service-build:${IMAGE_TAG}" > /dev/null
 
           echo "Verified scanned image and SBOM artifact."
 
