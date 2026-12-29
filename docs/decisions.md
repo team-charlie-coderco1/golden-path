@@ -43,7 +43,15 @@ This document records the key architectural decisions made when designing Linkly
 
 ## 3. Separate Platform, Development and Production Terraform State
 
-**Decision:** Use separate Terraform state files for shared platform infrastructure, development and production.
+**Decision:** Use a separate Terraform state file for each part of the platform, stored in S3 with native S3 locking.
+
+| State | Contents |
+|---|---|
+| Bootstrap | State bucket and AWS budget |
+| OIDC | Pipeline roles and the service permissions boundary |
+| Persistent | DynamoDB ledger |
+| Platform | VPC, EKS and CodeBuild |
+| Services | One state each for a service's shared, dev and prod resources |
 
 **Reasoning:**
 - Shared infrastructure should not be owned by either application environment.
@@ -62,7 +70,7 @@ This document records the key architectural decisions made when designing Linkly
 
 ## 4. Managed Node Groups
 
-**Decision:** Use EKS managed node groups for Kubernetes worker nodes.
+**Decision:** Use one EKS managed node group with three on-demand `t3.medium` nodes in private subnets across three Availability Zones.
 
 **Reasoning:**
 - AWS manages the underlying EC2 instance lifecycle and node group integration.
@@ -243,7 +251,7 @@ Background workers do not require public ingress because they initiate communica
 - KEDA provides queue-based autoscaling but introduces an additional controller.
 - Fixed replicas reduce initial complexity but may struggle with sudden increases in queue demand.
 
-IAM role creation and Pod Identity associations should be automated through the resource provisioning process.
+The Terraform modules create the IAM role and Pod Identity association for each service.
 
 ## 10. Observability & Alerting
 
@@ -438,9 +446,11 @@ GitOps-based management, controlled retention and appropriate resource limits re
 
 ## 11. Updating Development with New Images
 
-**Decision:** Update development images through reviewed pull requests on the GitOps repository.
+**Decision:** The shared build workflow opens a GitOps pull request to update dev after each published image, for services that set `dev-service`. Production is updated separately through the Promote Image workflow.
 
 **Reasoning:**
+- Developers do not edit image digests by hand.
+- Production keeps its own approval step.
 - Every image change is reviewed and recorded in Git.
 - Services are deployed by digest, so the image that was built is the image that runs.
 - Rolling back is a pull request that restores the previous digest.
@@ -451,6 +461,104 @@ GitOps-based management, controlled retention and appropriate resource limits re
 
 **Trade-offs:**
 - Review adds time between a build and its deployment.
+
+## 12. Private Cluster Bootstrap with CodeBuild
+
+**Decision:** Use AWS CodeBuild inside the VPC to install Argo CD after the platform is created, and to remove Kubernetes resources before it is destroyed.
+
+**Reasoning:**
+- The public EKS endpoint only accepts approved addresses. GitHub-hosted runners use changing addresses, so they cannot reach it.
+- CodeBuild runs in the private subnets and connects through the private endpoint.
+- Each project has its own IAM role and EKS access entry.
+- CodeBuild is billed by the minute, so nothing runs between deployments.
+- Rebuilds and teardowns need no manual `kubectl` steps.
+
+**Alternatives considered:**
+- Opening the public endpoint to GitHub-hosted runners. Exposes the cluster API to the internet.
+- Self-hosted GitHub runners in the VPC. Adds servers to patch and pay for.
+- Running the bootstrap from an engineer's laptop. Depends on one person and is hard to repeat.
+
+**Trade-offs:**
+- Adds two CodeBuild projects and their IAM roles to maintain.
+- Logs are split between GitHub Actions and CloudWatch.
+
+## 13. Applying the Reviewed Plan
+
+**Decision:** Save the Terraform plan created on the pull request and apply that exact file after approval.
+
+**Reasoning:**
+- Reviewers approve the changes that will be made, not only the code.
+- The apply job checks the plan checksum, commit and approval before it runs.
+- The approval must come from someone other than the author.
+- Plan files are encrypted, because the repository is public and plans can contain sensitive values.
+
+**Alternatives considered:**
+- Creating a new plan after merge and applying it. The result can differ from what was reviewed.
+- Applying from an engineer's laptop. Bypasses review and leaves no pipeline record.
+
+**Trade-offs:**
+- A plan goes stale if the state changes, and must be created and reviewed again.
+- The workflow needs extra checks and an encryption key.
+
+## 14. Service Resources Apply from Main
+
+**Decision:** Service resources are planned on pull requests and created only when the change reaches `main`. Merging to `develop` creates nothing in AWS.
+
+**Reasoning:**
+- Service and platform resources follow the same reviewed path.
+- Each service environment has its own state, so a change affects one service at a time.
+- To remove a service's resources, the module is removed and the backend is kept, so the pipeline can destroy them. Deleting the folder would leave the resources in AWS with no code to manage them.
+
+**Alternatives considered:**
+- Applying from `develop`. Faster, but creates resources before the final review.
+- Applying from the pull request. Creates resources before the code is merged.
+
+**Trade-offs:**
+- A promotion pull request is needed before any resource exists.
+
+## 15. Image Publishing Access
+
+**Decision:** Each service has its own publishing role, which can push to that service's ECR repository only. The role accepts GitHub OIDC tokens from the `main` branch of the matching repository.
+
+**Reasoning:**
+- A service cannot publish or replace another service's images.
+- Pull request builds cannot publish.
+- The trust policy accepts the repository by name, and by name with the organisation ID, because GitHub can use either form in the token.
+
+**Alternatives considered:**
+- One shared publishing role. Any service could push to any repository.
+- Stored AWS access keys. These do not expire and have to be rotated.
+
+**Trade-offs:**
+- The repository ID is a wildcard, because it is not known when the role is planned. The organisation ID, repository name and branch are still checked.
+
+## 16. Image Deletion Stays Manual
+
+**Decision:** Terraform does not force delete ECR repositories. A person empties a repository before it can be removed.
+
+**Reasoning:**
+- A pipeline run cannot remove released images or their signatures by accident.
+- Earlier images stay available for rollback, up to the lifecycle limit.
+
+**Alternatives considered:**
+- Turning on `force_delete`. Simpler to remove, but one apply could delete every image.
+
+**Trade-offs:**
+- Removing a service needs one manual step.
+
+## 17. Pipeline Permission Changes
+
+**Decision:** Pipeline roles and the service permissions boundary are applied by an authorised engineer from a saved plan that a second person has reviewed.
+
+**Reasoning:**
+- The pipeline cannot change or remove the boundary that limits it.
+- Changes to access get a person's attention instead of running automatically.
+
+**Alternatives considered:**
+- Applying permission changes through the pipeline. The pipeline could then widen its own access.
+
+**Trade-offs:**
+- Permission changes wait for someone with the right access.
 
 ---
 ---
@@ -505,17 +613,17 @@ The persistent Terraform root keeps the ledger across platform teardown. Terrafo
 
 ## 3. AWS Resource Requests
 
-Front Door currently supports S3 bucket requests through reviewed Terraform pull requests when `TERRAFORM_PRS=true`. SQS is part of the design and is not available through this option.
+Developers request an S3 bucket or SQS queue on the New service form. The front door opens reviewed Terraform pull requests for dev and prod when `TERRAFORM_PRS=true`.
 
 ### Provisioning workflow
 
-1. Developer submits a resource request through a PR.
-2. Automated checks validate ownership, configuration and resource limits.
+1. The front door opens a Terraform PR from the developer's request.
+2. Automated checks validate formatting, configuration and required tags.
 3. Terraform generates a plan.
 4. The plan is published on the PR.
 5. An independent reviewer approves the changes.
 6. Branch protection enforces approval requirements.
-7. Merging triggers Terraform apply.
+7. Promotion to `main` applies the saved plan.
 8. The provisioning result is reported to the developer.
 
 Terraform uses approved modules, remote state and state locking to manage resources consistently.
@@ -530,7 +638,7 @@ Terraform uses approved modules, remote state and state locking to manage resour
 
 **Justification:** Reviewed PRs satisfy the project requirements and Amara's security concerns. The additional approval time is an acceptable trade-off for accountability and reduced security risk.
 
-The team must establish how to ensure the applied Terraform changes match the reviewed changes.
+The pipeline applies the exact plan that was reviewed. See [Applying the Reviewed Plan](#13-applying-the-reviewed-plan).
 
 ## 4. Access and Security
 
@@ -540,7 +648,7 @@ GitHub Actions authenticates to AWS using OIDC and temporary credentials rather 
 
 ### Provisioning permissions
 
-The provisioning IAM role operates under least privilege and an approved permissions boundary.
+Pipeline roles use least privilege. Every service role carries the `linkly-service-permissions-boundary` permissions boundary, which sets the most access it can have.
 
 The pipeline must:
 
@@ -575,15 +683,15 @@ Provisioning permissions remain separate from application runtime permissions.
 
 **Justification:** Separate identities and temporary credentials reduce the impact of compromised applications. Permissions boundaries provide additional protection against privilege escalation.
 
-The additional IAM management complexity is acceptable because role creation and configuration will be automated.
+Terraform modules create the roles, so each service gets the same configuration.
 
 ## 5. Security and Cost Safeguards
 
-- Validate requests and verify team ownership.
+- Validate the service name, squad and requested resources.
 - Restrict requests to approved S3 and SQS configurations.
 - Block public S3 access.
-- Enforce resource quotas and configuration limits.
-- Restrict cross-team access through IAM and Kubernetes RBAC.
+- Set CPU and memory limits for every service in the shared chart.
+- Give each service its own IAM role, limited to its own resources.
 - Tag resources with team, service, environment and cost centre where supported.
 - Monitor spending through AWS budget alerts.
 - Integrate with the platform teardown process.
@@ -654,13 +762,10 @@ Development infrastructure will be provisioned when needed
 and destroyed when no longer required through a CI/CD
 Terraform destroy workflow.
 
-Persistent resources, including S3 and ECR, will be retained
-between deployments. The Butcher application is also intended
-to be retained, with its infrastructure requirements subject
-to confirmation.
-
-The destroy workflow must protect persistent resources
-and must not affect production or required shared resources.
+The workflow destroys the platform state, which includes the
+shared cluster and its dev and prod workloads. The state bucket,
+OIDC roles, ledger, hosted zone, ECR repositories and service
+resources are kept, so the platform can be rebuilt from code.
 
 ### Cost Assumptions and Limitations
 
@@ -681,8 +786,8 @@ The EBS estimate assumes the volume is deleted during
 teardown. If the volume is retained, storage charges
 will continue.
 
-The exact destroy workflow trigger and resource retention
-configuration remain subject to confirmation.
+The destroy workflow is started manually and approved by a second
+person. See the [teardown runbook](teardown.md).
 
 
 ## 6. Stakeholder Requirements
@@ -710,19 +815,17 @@ Helm and Argo CD manage application deployment and Kubernetes Service Accounts.
 
 This separation avoids overlapping resource ownership and unnecessary infrastructure provisioning when applications scale.
 
-## 8. Outstanding Decisions
+## 8. Platform Controls
 
-The following must be agreed before implementation:
-
-- Secure GitHub repository creation permissions.
-- Request schema and team ownership validation.
-- Terraform plan and apply consistency.
-- Resource quotas and spending limits.
-- Exact IAM permissions and boundary enforcement.
-- Kubernetes RBAC and namespace isolation.
-- Checkpoint reconciliation following teardown.
-- Worker readiness and resource approval impact on the 30-minute target.
-- Integration contracts between platform components.
+| Area | What we use |
+|---|---|
+| Repository creation | GitHub App with short-lived tokens |
+| Request validation | Field checks on the form and in the workflow |
+| Terraform consistency | The reviewed plan is the plan that is applied |
+| Spending | AWS budget alerts and teardown between sessions |
+| Service permissions | One IAM role per service, with a permissions boundary |
+| Environments | Separate dev and prod namespaces |
+| Request progress | DynamoDB ledger, kept when the platform is destroyed |
 
 ## 9. Expected Outcome
 
@@ -734,7 +837,7 @@ A secure, reliable and repeatable developer self-service platform that:
 - Ensures AWS changes are reviewed and auditable.
 - Prevents unnecessary AWS access and limits spending risks.
 
-**Status:** Architecture proposal — pending team agreement, implementation and testing.
+**Status:** Implemented.
 
 ## References
 
