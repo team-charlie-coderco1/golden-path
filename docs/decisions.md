@@ -465,58 +465,64 @@ GitOps-based management, controlled retention and appropriate resource limits re
 
 **Decision**
 
-Adopt keyless container image signing using Sigstore Cosign and
-GitHub Actions OIDC.
+Adopt keyless container image signing using Sigstore Cosign
+and GitHub Actions OIDC within the reusable build and push
+workflow.
 
-Store signatures alongside images in Amazon ECR and require successful
-signature verification before production promotion.
-
-Defer Kubernetes admission enforcement until trusted identities,
-registry access, rollback behaviour and automated platform rebuilds
-have been validated.
+Sign the immutable image digest after publishing to Amazon ECR.
+Store the signature alongside the image and verify it before
+the publishing job completes.
 
 **Reasoning**
 
-The platform already uses immutable ECR tags and digest-based image
-promotion. These controls ensure that the same image can be promoted
-between environments without rebuilding it.
+An image digest identifies the exact container image content.
+It does not independently establish which workflow signed it.
 
-However, they do not independently verify the identity responsible
-for signing an image.
+Keyless signing allows the platform to verify the signing
+identity without managing long-lived signing keys.
 
-The existing production promotion workflow provides a suitable
-integration point for signature verification before changes reach
-the GitOps repository.
+The existing GitHub Actions OIDC configuration and Amazon ECR
+infrastructure provide the authentication and registry
+capabilities needed for this approach.
 
-Introducing Kubernetes admission enforcement requires additional
-registry access, trusted identity policies and handling of existing
-unsigned workloads. Incorrect policies could block legitimate
-deployments, rollbacks and automated platform rebuilds.
-
-A phased implementation would allow signing and promotion-time
-verification to be validated before introducing cluster-wide
-enforcement.
+Integrating signing into the shared workflow provides consistent
+behaviour across service repositories and reduces configuration
+required from developers.
 
 **Alternatives considered**
 
-- Continue using digest-based promotion without signing.
-- Introduce keyless signing with mandatory verification during promotion.
-- Introduce signing and Kubernetes admission enforcement together.
+| Option | Benefit | Drawback |
+|---|---|---|
+| Immutable image digests alone | Simple and already available | No independent signing identity |
+| Cosign with managed signing keys | Explicit control over signing keys | Additional key storage and rotation |
+| Keyless Cosign signing | Short-lived credentials and workflow identity | Dependency on external signing services |
 
 **Trade-offs**
 
-- Signing and verification can be integrated into the existing workflows.
-- Production promotion will depend on successful signature verification.
-- Promotion-time verification would provide additional assurance
-  without introducing another Kubernetes controller.
-- Deployments outside the approved promotion workflow would require
-  admission enforcement for equivalent protection.
+- No long-lived signing keys to store or rotate.
+- Service repositories share a consistent signing process.
+- Verification introduces an additional dependency during publishing.
+- Incorrect identity configuration can block legitimate builds.
+- Signing metadata may be recorded in a public transparency log.
 
-The proposed implementation, estimated effort and rollout risks are
-documented in [supply-chain.md](supply-chain.md).
+**Validation**
+
+Verify successful signing and signature retrieval using an isolated
+ECR repository.
+
+Confirm that unsigned images, incorrect signing identities and
+incorrect repository annotations fail verification.
+
+**Related work**
+
+- SPK-03: Container image signing investigation.
+- IMG-01: Keyless image signing and verification.
+
+Further implementation details are available in
+[supply-chain.md](supply-chain.md).
 
 ---
----
+
 ## 1. Developer Self-Service
 
 GitHub Actions will act as the developer front door using the `workflow_dispatch` trigger.

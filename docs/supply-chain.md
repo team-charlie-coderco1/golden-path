@@ -32,140 +32,119 @@ The platform already uses immutable ECR tags and digest-based promotion.
 Signing the digest allows the same signed image to move between development
 and production without rebuilding it.
 
-## Proposed implementation
+## Signing process
 
 ### 1. Sign the image in GitHub Actions
 
-Integrate Sigstore Cosign into the existing
-[build and push workflow](../.github/workflows/build-and-push.yml).
+The reusable build and push workflow uses Sigstore Cosign and
+GitHub Actions OIDC for keyless image signing.
 
-Once the image has passed the required security checks and been published
-to ECR, Cosign would sign the digest returned by the registry.
+After publishing an image, the workflow compares the digest
+reported by Docker with the digest returned by Amazon ECR.
 
-Cosign would use GitHub Actions OIDC to obtain a short-lived signing
-certificate from Sigstore Fulcio. The signing event would be recorded
-in the Rekor transparency log.
+Cosign uses the GitHub Actions identity to obtain a short-lived
+signing certificate from Sigstore Fulcio.
 
-This removes the need to store and rotate long-lived signing keys
-in GitHub Secrets.
+The workflow signs the immutable image digest and includes
+the calling repository and commit SHA as signed annotations.
 
-Signing would be restricted to authorised service builds. A signing
-failure would prevent the development image digest from being updated
-in GitOps.
+This removes the need to store and rotate long-lived signing keys.
 
 ### 2. Store the signature in Amazon ECR
 
-Cosign would publish the signature alongside the image in ECR using
-OCI registry support.
+Cosign stores the signature alongside the container image
+in Amazon ECR.
 
-The signature would be associated with the image digest, allowing
+The signature is associated with the image digest, allowing
 verification tools to retrieve it directly from the registry.
 
-ECR permissions and lifecycle policies would need to ensure signatures
-remain available for as long as the corresponding images, including
-images retained for rollback.
+The publishing role requires permission to upload and retrieve
+the image and its associated signatures.
 
-### 3. Verify the signature before production deployment
+### 3. Verify the published image
 
-The existing [image promotion workflow](../.github/workflows/promote-image.yml)
-checks that the requested digest matches the image tested in development.
+The publishing job retrieves the signature from ECR and checks
+the following information.
 
-Cosign verification would run after this check and before the production
-digest is written to the GitOps repository.
+| Check | Expected value |
+|---|---|
+| OIDC issuer | GitHub Actions |
+| Signing identity | Approved shared build workflow |
+| Repository | Calling service repository |
+| Commit | Git commit associated with the build |
+| Digest | Published image digest |
 
-The workflow would verify that:
+The publishing job fails if verification is unsuccessful.
+This prevents the automatic development digest update.
 
-- The image belongs to an approved ECR repository.
-- The signature matches the requested image digest.
-- The certificate was issued using GitHub Actions OIDC.
-- The signing workflow and calling repository are authorised.
+Existing images are verified without automatically signing
+them again.
 
-Missing or invalid signatures would block promotion.
-
-The promotion workflow would require read access to ECR through a
-dedicated IAM role using GitHub OIDC.
-
-### Kubernetes admission enforcement
-
-Promotion-time verification protects deployments made through the
-approved promotion workflow. Direct changes to GitOps or Kubernetes
-could bypass this control.
-
-A further improvement would be to introduce Kubernetes admission
-policies using Sigstore Policy Controller or Kyverno.
-
-These policies would verify signatures before workloads are admitted
-to the cluster, regardless of how deployment was requested.
-
-Both tools should be evaluated for compatibility with the chosen
-Cosign version, private ECR authentication and existing workloads.
-
-## Current implementation
+## Implementation status
 
 | Security control | Status |
 |---|---|
 | GitHub Actions OIDC authentication | Implemented |
 | Immutable ECR image tags | Implemented |
 | ECR scan on push | Configured |
-| Digest-based image promotion | Implemented |
 | Blocking vulnerability scan gate | Pending TEAMCHARLI-42 |
-| Software bill of materials (SBOM) generation | Pending TEAMCHARLI-42 |
-| Keyless image signing | Not implemented |
-| Signature verification during promotion | Not implemented |
-| Kubernetes admission enforcement | Not implemented |
-
-A blocking vulnerability scan gate prevents images that fail the
-defined security requirements from progressing through the pipeline.
-
-An SBOM records the software components included in an image and
-helps identify affected services when new vulnerabilities are discovered.
+| Software bill of materials generation | Pending TEAMCHARLI-42 |
+| Keyless image signing | In progress under IMG-01 |
+| Signature storage and verification | In progress under IMG-01 |
+| Integration testing | Pending live validation |
 
 ## Implementation effort
 
-The existing OIDC authentication and digest-based promotion process
-reduce the changes required to introduce image signing.
+The existing reusable workflow, GitHub OIDC authentication
+and ECR infrastructure reduce the work required to introduce
+image signing.
 
 | Area | Estimated effort |
 |---|---|
-| Integrating Cosign into the build workflow | Low |
-| Configuring signature storage in ECR | Low |
-| Implementing promotion-time verification | Medium |
+| Integrating Cosign into the publishing job | Low |
+| Configuring ECR permissions | Low |
 | Defining trusted signing identities | Medium |
-| Kubernetes admission enforcement | High |
-| Testing deployment and rollback behaviour | Medium |
+| Implementing signature verification | Medium |
+| Integration and failure testing | Medium |
 
-## Risks and rollout
+## Risks and mitigations
 
-An incorrectly configured verification policy could block legitimate
-deployments, prevent rollbacks or interfere with automated cluster
-rebuilds.
+| Risk | Mitigation |
+|---|---|
+| Incorrect signing identity configuration | Test trusted and untrusted identities |
+| Signature unavailable in ECR | Fail verification and investigate the publishing run |
+| Signing service unavailable | Fail the publishing job and investigate before retrying |
+| Compromised build workflow | Require code review and pin third-party actions |
+| Public signing metadata | Review repository visibility and transparency log requirements |
+| Existing unsigned image | Reject the image without automatically signing it |
 
-Signing also depends on the integrity of the build workflow. A
-compromised workflow could sign a malicious image using an otherwise
-trusted identity.
+## Validation
 
-A phased rollout would reduce these risks.
+The integration workflow uses a dedicated test ECR repository
+and a separate IAM publishing role.
 
-1. Introduce keyless signing and verify signatures during production promotion.
-2. Confirm that unsigned images and images signed by unauthorised
-   workflows are rejected.
-3. Test promotion and rollback using previously signed images.
-4. Introduce admission policies in audit or warning mode for development.
-5. Validate a complete platform rebuild before enabling enforcement.
+The following scenarios must be tested.
 
-Third-party images and platform components would require separate
-trust policies.
+- Successful keyless image signing.
+- Signature retrieval from ECR.
+- Successful verification of the expected signing identity.
+- Rejection of unsigned images.
+- Rejection of incorrect signing identities.
+- Rejection of incorrect repository annotations.
 
 ## Architectural decision
 
-The decision to adopt keyless image signing and defer Kubernetes
-admission enforcement is recorded in [decisions.md](decisions.md).
+The decision to adopt keyless container image signing is
+recorded in [decisions.md](decisions.md).
+
+## Related work
+
+- SPK-03: Container image signing investigation.
+- IMG-01: Keyless image signing and verification.
+- [Reusable build and push workflow](build-and-push.md).
 
 ## References
 
 - [Sigstore Cosign](https://docs.sigstore.dev/cosign/signing/signing_with_containers/)
 - [Cosign signature verification](https://docs.sigstore.dev/cosign/verifying/verify/)
-- [Sigstore Policy Controller](https://docs.sigstore.dev/policy-controller/overview/)
-- [Kyverno image verification](https://kyverno.io/docs/policy-types/image-validating-policy/)
-- [Build and push workflow](build-and-push.md)
-- [Image promotion](image-promotion.md)
+- [GitHub Actions OIDC](https://docs.github.com/en/actions/concepts/security/openid-connect)
