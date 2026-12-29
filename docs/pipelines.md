@@ -208,6 +208,10 @@ Builds the service container image and publishes it to Amazon ECR for eligible p
 
 - Pull requests build the image without publishing it.
 - Eligible main branch builds publish the existing build artifact to ECR.
+- Newly published image digests are signed using Cosign and GitHub Actions OIDC.
+- Signatures are stored alongside their images in ECR.
+- Existing images are verified without automatically re-signing them.
+- Signature verification must succeed before the publishing job completes.
 - Template repositories are excluded from image publication.
 - The workflow returns the published image digest and immutable image reference.
 - When `dev-service` is configured, the workflow can update the development GitOps image digest.

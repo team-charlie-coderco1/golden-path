@@ -180,6 +180,9 @@ jobs:
           docker load --input image-artifact/image.tar
           docker image inspect "service-build:${IMAGE_TAG}" > /dev/null
 
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
@@ -206,6 +209,10 @@ jobs:
         run: |
           set -euo pipefail
 
+          [[ "$GITHUB_REPOSITORY_OWNER" == "team-charlie-coderco1" ]]
+          [[ "$AWS_ACCOUNT_ID" == "673664038538" ]]
+
+          PUSHED=false
           REPOSITORY_URI="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}"
           IMAGE_URI="${REPOSITORY_URI}:${IMAGE_TAG}"
 
@@ -228,9 +235,17 @@ jobs:
             echo "Image does not exist. Publishing image."
 
             docker tag "service-build:${IMAGE_TAG}" "$IMAGE_URI"
-            docker push "$IMAGE_URI"
+            docker push "$IMAGE_URI" | tee "$RUNNER_TEMP/push.log"
 
             DIGEST=$(lookup_digest)
+            PUSH_DIGEST=$(awk '/digest: sha256:/ {print $3}' "$RUNNER_TEMP/push.log")
+
+            if [[ "$PUSH_DIGEST" != "$DIGEST" ]]; then
+              echo "::error::ECR digest differs from Docker push"
+              exit 1
+            fi
+
+            PUSHED=true
 
           else
             echo "::error::Unable to determine whether image exists"
@@ -246,6 +261,7 @@ jobs:
           IMAGE_REFERENCE="${REPOSITORY_URI}@${DIGEST}"
 
           {
+            echo "pushed=$PUSHED"
             echo "image-uri=${IMAGE_URI}"
             echo "image-digest=${DIGEST}"
             echo "image-reference=${IMAGE_REFERENCE}"
@@ -258,6 +274,32 @@ jobs:
             echo "- Digest: \`${DIGEST}\`"
             echo "- Immutable reference: \`${IMAGE_REFERENCE}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sign new images and verify the published digest
+        shell: bash
+        env:
+          IMAGE: ${{ steps.publish.outputs.image-reference }}
+          PUSHED: ${{ steps.publish.outputs.pushed }}
+        run: |
+          set -euo pipefail
+
+          CALLER="$GITHUB_REPOSITORY"
+
+          if [[ "$PUSHED" == true ]]; then
+            cosign sign --yes \
+              -a "repository=$CALLER" \
+              -a "commit=$GITHUB_SHA" \
+              "$IMAGE"
+          fi
+
+          cosign verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp '^https://github\.com/team-charlie-coderco1/golden-path/\.github/workflows/build-and-push\.yml@refs/(tags/v1|heads/main)$' \
+            -a "commit=$GITHUB_SHA" \
+            -a "repository=$CALLER" \
+            "$IMAGE"
+
+          echo "Image signature verified successfully" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Log out of ECR
         if: always()
