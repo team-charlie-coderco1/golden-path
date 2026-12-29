@@ -417,8 +417,23 @@ enforcement remain to be confirmed.
 - Debian SBOM: 84 OS packages.
 - Warm-cache scans: Go 0.730s; Debian 1.099s.
 
-Live ECR publishing, GitOps safeguards, digest-based SBOM
-retrieval and GitHub Actions performance remain outstanding.
+GitHub Actions integration tests:
+
+- [Positive Go test](https://github.com/team-charlie-coderco1/golden-path-go-template/actions/runs/52624465127):
+  zero CRITICAL findings, successful gate and downloadable CycloneDX SBOM.
+- [Negative Debian test](https://github.com/team-charlie-coderco1/golden-path-go-template/actions/runs/52624899316):
+  17 CRITICAL findings, policy gate failed with exit code 1.
+- The failed build retained its vulnerability report.
+- ECR publication and GitOps jobs were skipped.
+- Go scan action and policy evaluation took approximately 11 seconds.
+- Complete successful Go workflow took 49 seconds.
+
+Both tests called the reusable workflow at commit
+391201e9ca579dfb4d37edb5ddc71f39a7628995.
+
+These were pull-request tests. Live ECR publication,
+GitOps safeguards on the publishing path, incremental build
+overhead and registry-digest SBOM retrieval remain outstanding.
 
 ## Job isolation
 

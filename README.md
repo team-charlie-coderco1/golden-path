@@ -90,8 +90,23 @@ See the [build guide](docs/build-and-push.md) for caller inputs, permissions and
 | Debian SBOM OS packages | 84 |
 | Automated regression tests | 45/45 passed |
 
-The local warm-cache scan meets the two-minute scan target.
-GitHub Actions scan overhead and live publishing remain to be verified.
+#### GitHub Actions integration validation
+
+| Test | Result |
+|---|---|
+| Go template vulnerability gate | PASS - zero CRITICAL findings |
+| Outdated Debian image | BLOCKED - 17 CRITICAL findings |
+| Go scan action and policy evaluation | Approximately 11 seconds |
+| Complete Go test workflow | 49 seconds |
+| CycloneDX SBOM artifact | Downloaded and inspected |
+| Negative test report | Uploaded and downloaded |
+
+- [Successful Go workflow](https://github.com/team-charlie-coderco1/golden-path-go-template/actions/runs/52624465127)
+- [Expected vulnerability rejection](https://github.com/team-charlie-coderco1/golden-path-go-template/actions/runs/52624899316)
+
+The observed scan duration meets the two-minute target.
+Incremental build overhead, live ECR publication and
+registry-digest SBOM retrieval remain to be verified.
 
 See [container build and push documentation](docs/build-and-push.md).
 
