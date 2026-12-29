@@ -1,131 +1,185 @@
-# terraform/bootstrap
- 
-Creates the things that must exist before anything else can run, and must survive every teardown: the S3 bucket that stores Terraform state, and the $200 budget alert.
- 
-This is a **foundational** root. It is applied by a **person** using AWS SSO, never by the pipeline. The pipeline needs this bucket before it can run, so it cannot create it. It also must not be able to change its own spending alert.
- 
-**Status:** the state bucket is applied, and state is stored in it (`bootstrap/terraform.tfstate`). The budget (with its forecast alert) is written and is applied after review (see "Budget" below).
- 
----
- 
-## What this creates
- 
-- One S3 bucket: `golden-path-state-673664038538`
-  - Versioning on, so every old state file can be recovered
-  - Encryption on (AES256)
-  - All public access blocked
-  - ACLs turned off (`BucketOwnerEnforced`)
-  - `prevent_destroy`, so `terraform destroy` cannot delete it
-- A bucket policy that decides who can read, write and delete state (below)
-- One AWS budget, `golden-path-project-budget` (below)
- 
-It does not create the pipeline login roles. Those live in `terraform/oidc`. It does not create image repositories either. Each service creates its own from `terraform/services/<name>`.
- 
+# Terraform bootstrap
+
+This directory manages the AWS resources required before the deployment
+pipelines can run.
+
+The Terraform state bucket and project budget must survive platform
+teardown. Changes are applied by an engineer through AWS SSO following
+independent review.
+
+## Resources
+
+| Resource | Purpose |
+|---|---|
+| S3 state bucket | Stores Terraform state for each infrastructure root |
+| Bucket versioning | Allows previous state versions to be recovered |
+| Server-side encryption | Encrypts state using AES256 |
+| Public access block | Prevents public access to Terraform state |
+| Bucket ownership controls | Disables ACLs through BucketOwnerEnforced |
+| Bucket policy | Restricts access to authorised IAM roles |
+| AWS Budget | Monitors monthly project spending |
+
+The state bucket also has Terraform lifecycle protection through
+`prevent_destroy`.
+
 ## Files
- 
+
 | File | Purpose |
 |---|---|
-| `main.tf` | Versions, backend, provider and default tags, the state bucket and its policy |
-| `budget.tf` | The $200 budget, its email alerts, and the `budget_alert_emails` input |
-| `terraform.tfvars` | Your real values. **Not committed** (ignored by `.gitignore`) |
-| `terraform.tfvars.example` | A template for `terraform.tfvars`. Copy it and fill in real emails |
-| `.terraform.lock.hcl` | Locks the provider version. Commit it |
- 
-## Budget
- 
-The project has $200 of AWS to spend, so the budget is the first alert that must exist, before any cluster does.
- 
+| [main.tf](main.tf) | Provider, backend, state bucket and access policies |
+| [budget.tf](budget.tf) | Project budget and email notifications |
+| [terraform.tfvars.example](terraform.tfvars.example) | Example budget configuration |
+| `.terraform.lock.hcl` | Provider dependency lock file |
+
+## Project budget
+
 | Setting | Value |
 |---|---|
-| Name | `golden-path-project-budget` |
-| Amount | $200 USD, per month |
-| Alerts | Email when **actual** spend passes 20%, 40%, 60%, 80% and 100% |
-| Forecast alert | Email when AWS **predicts** spend will pass 100% |
-| Who is emailed | The addresses in `budget_alert_emails` |
- 
-Things to know:
- 
-- **Set your emails first.** Create `terraform.tfvars` in this folder:
+| Budget name | `golden-path-project-budget` |
+| Monthly budget | $200 USD |
+| Actual spend alerts | 20%, 40%, 60%, 80% and 100% |
+| Forecast alert | 100% of the monthly budget |
+| Notification recipients | `budget_alert_emails` |
+
+Configure the notification recipients in a local `terraform.tfvars` file.
+
 ```hcl
 budget_alert_emails = ["you@example.com", "teammate@example.com"]
 ```
-  It has no default on purpose, so a plan can't run with nobody to warn.
-- **The limit is monthly.** If the project crosses two calendar months, each month gets its own $200. Watch the total yourself.
-- **Alerts arrive after the spend.** AWS billing data lags by hours, so don't treat the 100% alert as a safety net. Use the teardown and verify scripts to stop spend.
-- **The forecast alert may stay quiet at first.** AWS predicts from past usage, and a new account may not have enough history yet. The actual-spend alerts work either way.
-- **Permissions.** The SSO role needs `budgets:*` to apply this.
-- **It survives teardown.** The teardown script only touches `platform`, so the budget stays.
- 
-## State layout
- 
-One bucket. One key per root.
- 
-| Key | Owner | Applied by |
-|---|---|---|
-| `bootstrap/terraform.tfstate` | this folder | a person (SSO) |
-| `oidc/terraform.tfstate` | `terraform/oidc` | a person (SSO) |
-| `platform/terraform.tfstate` | `terraform/platform` | the pipeline |
-| `services/<name>/<env>/terraform.tfstate` | one service | the pipeline, via PR |
- 
-Locking uses an S3 lock file next to each state file (`use_lockfile = true`, Terraform 1.10 or newer). There is no DynamoDB table.
- 
-## Who can do what
- 
-| Who | Read state | Write state | Lock files |
-|---|---|---|---|
-| Your SSO engineer role | yes | yes | yes |
-| `team-charlie-terraform-apply` | yes | yes (`platform/` and `services/` only) | yes |
-| `team-charlie-terraform-plan` | yes | **no** | yes |
-| Everyone else | no | no | no |
- 
-The plan role can take a lock but can never change real state. This matters because the plan role runs code from a PR that has not been reviewed yet.
- 
-The rules match on `*.tfstate` patterns. That is on purpose: the `.tflock` files do not match, so the plan role can still lock and unlock. If you change the patterns, check that the plan role can still write `.tflock` files.
- 
-The SSO role name ends in a random hash. The policy uses a `*` for that part, so rebuilding the permission set does not lock us out.
- 
-## Running it
- 
+
+Keep real email addresses outside version control.
+
+AWS billing information can be delayed. Budget notifications do not
+automatically stop resources or prevent additional spending.
+
+The monthly budget resets at the beginning of each calendar month.
+Track total project spending separately if the simulation spans
+multiple months.
+
+## Remote state
+
+The state bucket is `golden-path-state-673664038538` in `eu-west-2`.
+
+Each Terraform root has a separate state key.
+
+| State key | Purpose |
+|---|---|
+| `bootstrap/terraform.tfstate` | State bucket and budget |
+| `oidc/terraform.tfstate` | GitHub authentication and IAM permissions |
+| `persistent/terraform.tfstate` | Persistent Front Door infrastructure |
+| `platform/terraform.tfstate` | Shared platform infrastructure |
+| `services/` | Individual service infrastructure state files |
+
+Terraform uses native S3 state locking through `use_lockfile = true`.
+Lock files are stored alongside their corresponding state files.
+
+The DynamoDB ledger managed by the
+[persistent configuration](../persistent/main.tf) records service
+onboarding progress and coordinates concurrent requests.
+
+## State access
+
+| Role | Responsibility |
+|---|---|
+| Team Charlie engineer SSO role | Administration of foundational infrastructure |
+| `team-charlie-terraform-plan` | Read infrastructure state and manage permitted locks |
+| `team-charlie-terraform-apply` | Update platform and service state |
+| `team-charlie-terraform-destroy-plan` | Read platform state for destruction planning |
+| `team-charlie-terraform-destroy` | Update platform state during approved destruction |
+
+The bucket policy protects bootstrap and OIDC state from deployment
+workflows.
+
+The destroy roles are restricted to the platform state file and its
+corresponding lock file.
+
+The policy also prevents deletion of protected state files and their
+previous versions. Lock files are handled separately so Terraform can
+release them after an operation.
+
+## Making changes
+
+Authenticate with AWS SSO and confirm the account before running Terraform.
+
 ```bash
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 export AWS_PROFILE=team-charlie
+export AWS_REGION=eu-west-2
+
 aws sso login --profile team-charlie
- 
+
+aws sts get-caller-identity
+```
+
+The expected account is `673664038538`.
+
+From the repository root, enter the bootstrap directory.
+
+```bash
 cd terraform/bootstrap
-cp terraform.tfvars.example terraform.tfvars   # first time only, then edit the emails
-terraform init -reconfigure
+```
+
+For first-time local configuration, copy the example file and add the
+approved email addresses.
+
+```bash
+cp -n terraform.tfvars.example terraform.tfvars
+```
+
+Initialise and validate the configuration.
+
+```bash
+terraform fmt -check
+
+terraform init -reconfigure -lockfile=readonly
+
+terraform validate
+```
+
+Generate a saved plan outside the repository.
+
+```bash
+umask 077
+
+PLAN_DIR=$(mktemp -d)
+
+terraform plan -out="$PLAN_DIR/bootstrap.tfplan"
+
+terraform show -no-color "$PLAN_DIR/bootstrap.tfplan"
+
+shasum -a 256 "$PLAN_DIR/bootstrap.tfplan"
+```
+
+Have another engineer review the proposed changes. Pay particular
+attention to bucket policies, state access and resource deletion.
+
+Confirm that the saved plan checksum matches the reviewed checksum
+before applying.
+
+```bash
+terraform apply "$PLAN_DIR/bootstrap.tfplan"
+
 terraform plan
 ```
- 
-Expected plan after the move into this folder: **1 to add** (the budget, with its forecast alert), some in-place **tag changes** (the tag values changed to `platform`), and **0 to destroy**. If a plan ever shows a `destroy`, stop and ask.
- 
-A person applies this one, after a second person has looked at the plan. Apply a saved plan so you apply exactly what was reviewed:
- 
-```bash
-terraform plan -out=bootstrap.tfplan
-terraform apply bootstrap.tfplan
-rm bootstrap.tfplan
-terraform plan     # should say: No changes
-```
- 
-After the apply, AWS emails each address in `budget_alert_emails`. Check the inbox and spam folder.
- 
-## Rules for this folder
- 
-1. A mistake here can lock the whole team out of state. Have a second person look at the plan before you apply.
-2. Never delete the state bucket or its old versions to "clean up".
-3. If `init` says "Backend configuration changed", run `terraform init -reconfigure`. Do **not** use `-migrate-state`: it can copy one root's state into another root's key.
-4. If you ever see `409 BucketAlreadyOwnedByYou`, the backend block is missing or commented out and Terraform thinks the state is empty. Fix the backend block. Do not delete state.
-5. Do not add service-specific rules here. A new service only needs a new state key, and the patterns already cover it.
-6. Never commit `terraform.tfvars`. It holds real email addresses.
-7. Only things that must outlive every teardown belong here. If it can be rebuilt by the pipeline, it goes somewhere else.
- 
-## Starting from nothing (new account only)
- 
-1. Comment out the `backend "s3"` block.
-2. `terraform init` then `terraform apply`. State is saved locally.
-3. Uncomment the `backend "s3"` block.
-4. `terraform init -migrate-state` and answer `yes`. State is copied into the bucket.
-5. Confirm `bootstrap/terraform.tfstate` exists in the bucket, then delete the local `terraform.tfstate` files.
- 
-This is already done for our account. Do not repeat it.
+
+The final plan should show no outstanding changes.
+
+## Operational rules
+
+- Never delete the state bucket or its previous versions during routine cleanup.
+- Keep local variable files, saved plans and credentials outside Git.
+- Commit the Terraform provider lock file.
+- Use `terraform init -reconfigure` when reconnecting to the existing backend.
+- Investigate unexpected resource creation or deletion before applying.
+- Review bucket policy changes independently to avoid locking the team out.
+- Keep resources with a separate lifecycle in their own Terraform roots.
+
+The existing AWS account has already been bootstrapped. Do not repeat
+the initial state migration during a normal deployment or rebuild.
+
+## Related documentation
+
+- [GitHub OIDC configuration](../oidc/README.md)
+- [Platform infrastructure](../platform/README.md)
+- [Deployment pipelines](../../docs/pipelines.md)
+- [Teardown procedure](../../docs/teardown.md)
+- [Cleanup verification](../../docs/verify-clean.md)

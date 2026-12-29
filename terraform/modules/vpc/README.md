@@ -18,11 +18,11 @@ It creates a VPC across three Availability Zones, with public and private subnet
 
 ## Network routing
 
-**Public subnets**
+### Public subnets
 - Automatically assign public IP addresses to launched instances.
 - Route outbound internet traffic (`0.0.0.0/0`) through the Internet Gateway.
 
-**Private subnets**
+### Private subnets
 - Do not automatically assign public IP addresses.
 - Route outbound internet traffic (`0.0.0.0/0`) through the Regional NAT Gateway.
 - Can access external services without requiring public IP addresses.
@@ -58,13 +58,17 @@ These outputs allow other Terraform modules, such as the EKS module, to referenc
 
 ## Usage
 
-The module is called from the root Terraform configuration:
+The platform calls this module from [main.tf](../../platform/main.tf).
 
 ```hcl
 module "vpc" {
-  source = "./modules/vpc"
-
-  # Supply the required inputs declared in variables.tf.
+  source               = "../modules/vpc"
+  vpc_name             = var.vpc_name
+  vpc_cidr             = var.vpc_cidr
+  aws_region           = var.aws_region
+  availability_zones   = var.availability_zones
+  public_subnet_cidrs  = var.public_subnet_cidrs
+  private_subnet_cidrs = var.private_subnet_cidrs
 }
 ```
 
