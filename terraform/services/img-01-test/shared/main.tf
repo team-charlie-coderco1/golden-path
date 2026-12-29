@@ -34,14 +34,3 @@ provider "aws" {
     tags = local.default_tags
   }
 }
-
-module "service_ecr" {
-  source = "../../../modules/service-ecr"
-
-  service_name = "img-01-test"
-  default_tags = local.default_tags
-
-  # GitHub puts the owner and repository IDs in the OIDC subject.
-  github_org  = "team-charlie-coderco1@368237600"
-  github_repo = "golden-path@1478510907"
-}
