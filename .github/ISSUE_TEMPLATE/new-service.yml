@@ -37,7 +37,7 @@ body:
     id: workload
     attributes:
       label: Workload type
-      description: Only web services are supported for now.
+      description: A web service gets an HTTPS address. A worker runs in the background without one.
       options:
         - Web service
         - Worker
