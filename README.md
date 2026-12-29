@@ -62,7 +62,9 @@ Service repositories call the reusable [build and push workflow](.github/workflo
 
 For `orders-api`, development and production share the repository `linkly-svc-orders-api`. The publisher uses the role `linkly-svc-orders-api-publish`. Application pods have separate permissions for runtime access.
 
-Before publication, Trivy scans the image for vulnerabilities. CRITICAL findings without an approved exception block publication. Scanner failures and integrity mismatches also stop the pipeline. Lower-severity findings are reported for review.
+Before publication, Trivy scans the image for vulnerabilities. CRITICAL findings without an approved exception block publication. Scanner failures and integrity mismatches also stop the pipeline. HIGH and lower-severity findings are reported for review without blocking publication.
+
+During validation, the Go image scan and policy evaluation took approximately 11 seconds on a GitHub-hosted runner. Incremental build overhead remains to be verified.
 
 Successful builds generate a CycloneDX software bill of materials (SBOM) listing the packages identified in the image. Published SBOMs are associated with the immutable registry digest.
 
