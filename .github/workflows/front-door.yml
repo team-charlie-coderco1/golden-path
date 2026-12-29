@@ -1,5 +1,8 @@
-# The front door: opens one PR on the gitops repo that adds a new service.
+# The front door: opens one PR on the gitops repo that adds a new service
+# (and, with the switches on, creates its repository and opens its Terraform PRs).
 # Start it by hand: Actions, Front door, Run workflow. It runs from main only.
+# The switches are the same repository variables as in "Front door (issue)":
+# CREATE_REPO=true (FD-03) and TERRAFORM_PRS=true (FD-05).
 name: Front door
 
 on:
@@ -17,12 +20,30 @@ on:
         description: "Person or team to contact (becomes the owner annotation)"
         required: true
         type: string
+      workload:
+        description: "What kind of workload"
+        required: false
+        default: "Web service"
+        type: choice
+        options: ["Web service", "Worker"]
+      language:
+        description: "The language of the service"
+        required: false
+        default: "Go"
+        type: choice
+        options: ["Go", "Python"]
+      aws_needs:
+        description: "What AWS resources the service needs"
+        required: false
+        default: "No AWS resources"
+        type: choice
+        options: ["No AWS resources", "S3 bucket", "SQS queue"]
       fail_after:
         description: "TEST ONLY: stop with an error after this step, to prove a re-run resumes"
         required: false
         default: "none"
         type: choice
-        options: ["none", "branch", "folder"]
+        options: ["none", "repo", "repo-name", "branch", "folder", "terraform-shared", "terraform-dev"]
 
 permissions: {}
 
@@ -51,21 +72,42 @@ jobs:
           aws-region: eu-west-2
           allowed-account-ids: "673664038538"
 
-      - name: Get a short-lived token for the gitops repo only
+      - name: Get a short-lived token for the gitops repo (and this repo for Terraform PRs)
         id: app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2
         with:
           app-id: ${{ secrets.FRONT_DOOR_APP_ID }}
           private-key: ${{ secrets.FRONT_DOOR_APP_PRIVATE_KEY }}
           owner: team-charlie-coderco1
-          repositories: golden-path-gitops
+          repositories: ${{ vars.TERRAFORM_PRS == 'true' && 'golden-path-gitops,golden-path' || 'golden-path-gitops' }}
+          permission-contents: write        # branches and files
+          permission-pull-requests: write   # open the PR
+
+      - name: Get a short-lived token that can create a repository from the template
+        id: repoapp
+        if: vars.CREATE_REPO == 'true'
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2
+        with:
+          app-id: ${{ secrets.FRONT_DOOR_APP_ID }}
+          private-key: ${{ secrets.FRONT_DOOR_APP_PRIVATE_KEY }}
+          owner: team-charlie-coderco1
+          permission-administration: write   # create the repository
+          permission-contents: write         # read the template, then put the service name in its files
 
       - name: Create the service
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO_TOKEN: ${{ steps.repoapp.outputs.token }}
           SERVICE_NAME: ${{ inputs.service_name }}
           TEAM: ${{ inputs.team }}
           OWNER: ${{ inputs.owner }}
+          AWS_NEEDS: ${{ inputs.aws_needs }}
+          LANGUAGE: ${{ inputs.language }}
+          WORKLOAD: ${{ inputs.workload }}
           FAIL_AFTER: ${{ inputs.fail_after == 'none' && '' || inputs.fail_after }}
           RUN_ID: ${{ github.run_id }}
+          CREATE_REPO: ${{ vars.CREATE_REPO == 'true' && '1' || '' }}
+          TERRAFORM_PRS: ${{ vars.TERRAFORM_PRS == 'true' && '1' || '' }}
+          TEMPLATE_REPO: ${{ vars.TEMPLATE_REPO || 'service-template-go' }}
+          TEMPLATE_REPO_PYTHON: ${{ vars.TEMPLATE_REPO_PYTHON || 'golden-path-python-template' }}
         run: bash scripts/front-door.sh

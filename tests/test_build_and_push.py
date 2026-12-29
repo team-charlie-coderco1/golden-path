@@ -11,7 +11,7 @@ WORKFLOW = ROOT / ".github/workflows/build-and-push.yml"
 
 DIGEST = "sha256:" + "a" * 64
 COMMIT_SHA = "b" * 40
-ACCOUNT_ID = "123456789012"
+ACCOUNT_ID = "673664038538"
 REPOSITORY = "test-service"
 
 REPOSITORY_URI = (
@@ -53,7 +53,7 @@ case "$TEST_SCENARIO" in
     existing)
         echo "$TEST_DIGEST"
         ;;
-    missing|push_failure)
+    missing|push_failure|digest_mismatch)
         if [[ -f "$MOCK_STATE" ]]; then
             echo "$TEST_DIGEST"
         else
@@ -100,6 +100,12 @@ case "$1" in
         fi
 
         touch "$MOCK_STATE"
+
+        if [[ "$TEST_SCENARIO" == "digest_mismatch" ]]; then
+            echo "latest: digest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc size: 1234"
+        else
+            echo "latest: digest: $TEST_DIGEST size: 1234"
+        fi
         ;;
     *)
         echo "Unexpected Docker command" >&2
@@ -135,14 +141,21 @@ class TestBuildAndPush(unittest.TestCase):
             executable.write_text(content)
             executable.chmod(0o755)
 
-    def run_publish(self, scenario):
+    def run_publish(
+        self,
+        scenario,
+        owner="team-charlie-coderco1",
+        account_id=ACCOUNT_ID,
+    ):
         self.output.write_text("")
         self.summary.write_text("")
 
         env = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
             "AWS_REGION": "eu-west-2",
-            "AWS_ACCOUNT_ID": ACCOUNT_ID,
+            "AWS_ACCOUNT_ID": account_id,
+            "GITHUB_REPOSITORY_OWNER": owner,
+            "RUNNER_TEMP": str(self.directory),
             "ECR_REPOSITORY": REPOSITORY,
             "IMAGE_TAG": COMMIT_SHA,
             "GITHUB_OUTPUT": str(self.output),
@@ -168,7 +181,7 @@ class TestBuildAndPush(unittest.TestCase):
             for line in self.log.read_text().splitlines()
         )
 
-    def assert_success(self, result):
+    def assert_success(self, result, pushed):
         self.assertEqual(
             result.returncode,
             0,
@@ -183,6 +196,7 @@ class TestBuildAndPush(unittest.TestCase):
         self.assertEqual(
             outputs,
             {
+                "pushed": pushed,
                 "image-uri": f"{REPOSITORY_URI}:{COMMIT_SHA}",
                 "image-digest": DIGEST,
                 "image-reference": f"{REPOSITORY_URI}@{DIGEST}",
@@ -203,14 +217,14 @@ class TestBuildAndPush(unittest.TestCase):
     def test_existing_image_skips_push(self):
         result = self.run_publish("existing")
 
-        self.assert_success(result)
+        self.assert_success(result, pushed="false")
         self.assertEqual(self.push_count(), 0)
         self.assertIn("Skipping push", result.stdout)
 
     def test_missing_image_pushes_once(self):
         result = self.run_publish("missing")
 
-        self.assert_success(result)
+        self.assert_success(result, pushed="true")
         self.assertEqual(self.push_count(), 1)
         self.assertTrue(self.state.exists())
 
@@ -245,17 +259,45 @@ class TestBuildAndPush(unittest.TestCase):
         self.assertEqual(self.push_count(), 1)
         self.assertFalse(self.state.exists())
 
+    def test_registry_digest_mismatch_blocks(self):
+        result = self.run_publish("digest_mismatch")
+        self.assert_failure(
+            result, "ECR digest differs from Docker push"
+        )
+        self.assertEqual(self.push_count(), 1)
+
+    def test_wrong_repository_owner_blocks(self):
+        result = self.run_publish(
+            "missing", owner="untrusted-org"
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.output.read_text(), "")
+        self.assertFalse(self.log.exists())
+
+    def test_wrong_aws_account_blocks(self):
+        result = self.run_publish(
+            "missing", account_id="123456789012"
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.output.read_text(), "")
+        self.assertFalse(self.log.exists())
+
     def test_repeated_execution_is_idempotent(self):
         first = self.run_publish("missing")
-        self.assert_success(first)
+        self.assert_success(first, pushed="true")
 
         first_outputs = self.output.read_text()
 
         second = self.run_publish("missing")
-        self.assert_success(second)
+        self.assert_success(second, pushed="false")
 
         self.assertEqual(self.push_count(), 1)
-        self.assertEqual(self.output.read_text(), first_outputs)
+        self.assertEqual(
+            self.output.read_text(),
+            first_outputs.replace("pushed=true\n", "pushed=false\n", 1),
+        )
         self.assertIn("Skipping push", second.stdout)
 
 

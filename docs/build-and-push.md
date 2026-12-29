@@ -7,7 +7,7 @@ and publishing pipeline for Golden Path service repositories.
 
 Workflow: `.github/workflows/build-and-push.yml`
 
-Tracking ticket: TEAMCHARLI-41.
+Tracking tickets: TEAMCHARLI-41 and IMG-01.
 
 ## Inputs
 
@@ -115,6 +115,7 @@ If the image exists:
 
 - Skip the Docker push.
 - Retrieve the existing registry digest.
+- Verify the existing image signature.
 - Return the tagged URI and digest-pinned reference.
 
 If ECR explicitly returns ImageNotFoundException:
@@ -122,6 +123,7 @@ If ECR explicitly returns ImageNotFoundException:
 - Tag the locally built image.
 - Push the image to the authorised ECR repository.
 - Retrieve and validate the published registry digest.
+- Sign the digest and verify the resulting signature.
 
 Other AWS errors, including access denied, missing repositories
 and connectivity failures, cause the workflow to fail safely.
@@ -137,6 +139,78 @@ existing published image while its tag remains in ECR.
 The build job may still execute again during a full rerun.
 Idempotency applies to publishing, not to skipping all
 build work.
+
+## Image signing
+
+The publishing workflow uses Sigstore Cosign and GitHub Actions
+OIDC to sign container images without storing long-lived signing keys.
+
+### How signing works
+
+1. Push the container image to the authorised ECR repository.
+2. Compare the Docker push digest with the digest returned by ECR.
+3. Sign the matching digest using Cosign.
+4. Store the signature alongside the image in ECR.
+5. Retrieve and verify the signature before completing the publishing job.
+
+Each signature includes the calling repository and Git commit SHA.
+
+### Verification
+
+| Check | Expected value |
+|---|---|
+| OIDC issuer | GitHub Actions |
+| Signing identity | Approved Golden Path build workflow |
+| Repository annotation | Calling service repository |
+| Commit annotation | Git commit associated with the build |
+| Image digest | Published ECR image digest |
+
+A verification failure stops the publishing job and prevents
+the automatic development digest update.
+
+### Retries
+
+When an image already exists for the same commit, the workflow
+retrieves its digest and verifies the existing signature.
+
+It does not overwrite the immutable tag or automatically sign
+an existing unsigned image.
+
+If publishing succeeds but signing fails, investigate the
+original workflow run before attempting recovery.
+
+### Integration testing
+
+The Test image signing workflow validates signing against an
+isolated ECR repository.
+
+Run the workflow after provisioning the test infrastructure.
+
+```bash
+gh workflow run test-image-signing.yml --ref main
+```
+
+| Scenario | Expected result |
+|---|---|
+| Unsigned image | Verification fails |
+| Newly signed image | Verification succeeds |
+| Incorrect signing identity | Verification fails |
+| Incorrect repository annotation | Verification fails |
+| Correct identity and annotations | Verification succeeds |
+
+Each run builds a unique test image to prevent previous
+signatures from affecting the results.
+
+Test infrastructure is defined in
+`terraform/services/img-01-test/shared/` and provisioned through
+the Terraform Services pipeline, with its own Terraform state.
+
+Remove temporary test infrastructure after validation.
+
+### Related work
+
+- [SPK-03: Image signing strategy](https://github.com/team-charlie-coderco1/golden-path/pull/118)
+- IMG-01: Keyless image signing and verification.
 
 ## Concurrency
 
@@ -238,6 +312,8 @@ Repository-scoped permissions:
 - ecr:CompleteLayerUpload
 - ecr:PutImage
 - ecr:DescribeImages
+- ecr:BatchGetImage
+- ecr:GetDownloadUrlForLayer
 
 The final IAM policy must be verified through integration
 testing, including negative authorisation tests.
@@ -448,7 +524,7 @@ Completed:
 
 - Workflow syntax validation using actionlint.
 - Git whitespace validation.
-- Full commit SHA pinning verification for all six actions.
+- Full commit SHA pinning verification for third-party actions.
 - Local Linux AMD64 Go container build and execution.
 - HTTP 200 responses from health and readiness endpoints.
 - Non-root container execution verification.

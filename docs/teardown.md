@@ -49,7 +49,7 @@ are still available.
 - [ ] You told the team channel.
 - [ ] You have AWS access: `aws sso login --profile team-charlie`, then `export AWS_PROFILE=team-charlie`.
 - [ ] No long-lived keys are set: `env | grep AWS_` shows no `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN`. If it does, `unset` them. (The script refuses to run with a long-lived key.)
-- [ ] You can reach the cluster with `kubectl`. If it times out, your IP has probably changed (see `terraform/platform/README.md`, "API access").
+- [ ] You can reach the cluster with `kubectl`. If it times out, your IP has probably changed (see [Cluster access](../terraform/platform/README.md)).
 - [ ] A second person is ready to approve the destroy.
 - [ ] You wrote down the time. It is the stop time for the cost report.
 
@@ -128,12 +128,12 @@ through the workflow before retrying.
 
 The destroy runs in the pipeline. Never run it from a laptop.
 
-1. In GitHub, go to Actions, choose the destroy workflow, and press **Run workflow** on `main`.
+1. In GitHub, go to Actions, choose the destroy workflow, and select `main`, choose `platform` and enter `DESTROY` to confirm.
 2. Read the plan it posts. It should only list resources from the `platform` state (VPC, cluster, nodes, roles). If it lists anything else, **stop** and ask the team.
 3. A second person approves the run in the `destroy-platform` environment. The environment allows only `main`, and the person who started the run can't approve it.
 4. Monitor Kubernetes cleanup and Terraform destruction. Copy the workflow link and CodeBuild execution ID into the teardown log.
 
-If the run fails, read the error and see "If something goes wrong" below. To try again, start a new run. Don't destroy from a laptop.
+If the run fails, read the error and see "If something goes wrong" below. If a partial destroy changes state, the saved plan becomes stale. Start a fresh workflow run and review and approve the new plan before execution. Don't destroy from a laptop.
 
 ---
 
@@ -159,7 +159,7 @@ Resources that we keep on purpose are shown at the end as "present" or "not foun
 
 ## Step 5: Write it down
 
-Add a row to [`teardown-log.md`](teardown-log.md) and paste the before and after output under it. In "Manual steps", list every command you ran by hand (for example, the `kubectl delete` commands in Step 2), with the time. The log is the proof that we tore down between sessions, and that nothing was changed by hand without a record.
+Add a row to [`teardown-log.md`](teardown-log.md) and paste the before and after output under it. In "Manual steps", list every command you ran by hand during recovery, with the time. The log is the proof that we tore down between sessions, and that nothing was changed by hand without a record.
 
 Search both outputs for the first two numbers of the public access address before you paste them. The script doesn't print it, but check anyway.
 
@@ -186,7 +186,7 @@ aws ec2 describe-security-groups --region eu-west-2 \
   --query "SecurityGroups[?starts_with(GroupName, 'k8s-')].GroupId"
 ```
 
-Delete what you find (load balancer first, then the security group), write the commands in the log, then start the destroy workflow again.
+Confirm ownership and dependencies before removing anything. Allow Kubernetes controllers to finish cleanup where possible. Record any manual recovery in the teardown log before starting a fresh run.
 
 **"Error acquiring the state lock".**
 A pipeline run may still be going.
@@ -233,4 +233,3 @@ using the environment.
 - State bucket and budget: `../terraform/bootstrap/README.md`
 - The check script: [`verify-clean.md`](verify-clean.md) and `../scripts/verify-clean.sh`
 - The log of every teardown: [`teardown-log.md`](teardown-log.md)
-- Things done by hand: `manual-steps.md`

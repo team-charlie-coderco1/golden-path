@@ -96,6 +96,26 @@ the Build and Push workflow completes successfully.
 Publishing requires the appropriate AWS OIDC trust relationship and
 service-specific IAM permissions.
 
+### Image signing
+
+The reusable build and push workflow handles image signing.
+
+Service repositories grant the calling job `id-token: write`
+and supply an authorised ECR publishing role.
+
+The publishing role requires permission to upload images
+and signatures and retrieve them for verification.
+
+Cosign signs the published digest using GitHub Actions OIDC.
+The workflow verifies the signature, signing identity,
+repository and commit before completing the publishing job.
+
+Services must use a released workflow version that includes
+image signing.
+
+See the [build and push guide](build-and-push.md) for required
+permissions, verification checks and retry behaviour.
+
 ## 2. Enable automatic development updates
 
 Once the service has been onboarded into GitOps, add the optional

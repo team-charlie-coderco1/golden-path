@@ -30,6 +30,7 @@ body:
       label: Language
       options:
         - Go
+        - Python
     validations:
       required: true
   - type: dropdown
@@ -39,15 +40,17 @@ body:
       description: Only web services are supported for now.
       options:
         - Web service
+        - Worker
     validations:
       required: true
   - type: dropdown
     id: aws
     attributes:
       label: AWS needs
-      description: Recorded on the issue. AWS resources are not created yet (FD-05).
+      description: Recorded on the issue. A bucket or queue request opens Terraform pull requests for review. Nothing is created in AWS until a person approves them and they reach main.
       options:
         - No AWS resources
         - S3 bucket
+        - SQS queue
     validations:
       required: true
