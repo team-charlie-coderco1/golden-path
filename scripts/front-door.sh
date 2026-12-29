@@ -446,6 +446,14 @@ default_tags = {
 TFV
 }
 
+# versions.tf is copied from the example, with the example's placeholder state key replaced by this stack's key.
+tf_versions() {
+  local out
+  out=$(sed "s|services/example-service/example-env/|services/$SERVICE/$1/|" "$EXAMPLE_DIR/versions.tf") || return 1
+  grep -q "^    key          = \"services/$SERVICE/$1/terraform.tfstate\"$" <<<"$out" || return 1
+  printf '%s\n' "$out"
+}
+
 step_terraform() {  # step_terraform <dev|prod>: one branch, four files and one PR for this environment
   local env="$1" step="terraform-$1" t=$SECONDS
   local R="/repos/$PLATFORM_REPO" br="front-door/$SERVICE-tf-$env" dir="terraform/services/$SERVICE/$env"
@@ -496,6 +504,8 @@ step_terraform() {  # step_terraform <dev|prod>: one branch, four files and one 
       404) case $name in
              main.tf)          content=$(printf '%s\n' "$main_tf" | base64 -w0) ;;
              terraform.tfvars) content=$(tf_vars "$env" | base64 -w0) ;;
+             versions.tf)      vt=$(tf_versions "$env") || die "$EXAMPLE_DIR/versions.tf has no backend block with the placeholder state key. Nothing was created for $env."
+                               content=$(printf '%s\n' "$vt" | base64 -w0) ;;
              .terraform.lock.hcl) content=$(base64 -w0 < "$EXAMPLE_ROOT/$name") ;;
              *)                content=$(base64 -w0 < "$EXAMPLE_DIR/$name") ;;
            esac
