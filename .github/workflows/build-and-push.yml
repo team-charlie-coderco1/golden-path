@@ -630,6 +630,8 @@ jobs:
       SERVICE: ${{ inputs.dev-service }}
       DIGEST: ${{ needs.publish.outputs.image-digest }}
       IMAGE_REFERENCE: ${{ needs.publish.outputs.image-reference }}
+      ACCOUNT_ID: ${{ inputs.aws-account-id }}
+      ECR_REPOSITORY: ${{ inputs.ecr-repository }}
 
     steps:
       - name: Generate GitOps Writer App token
@@ -656,8 +658,16 @@ jobs:
         run: |
           set -euo pipefail
 
+          TAG="$GITHUB_SHA"
+          NEW_REPO="${IMAGE_REFERENCE%@*}"
+
           [[ "$SERVICE" =~ ^[a-z0-9][a-z0-9-]*$ ]]
           [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$TAG" =~ ^[a-f0-9]{40}$ ]]
+
+          # The image must be this service's own repository in this account.
+          [[ "$IMAGE_REFERENCE" == "$NEW_REPO@$DIGEST" ]]
+          [[ "$NEW_REPO" == "$ACCOUNT_ID.dkr.ecr."*".amazonaws.com/$ECR_REPOSITORY" ]]
 
           DEV="services/$SERVICE/dev/values.yaml"
 
@@ -665,21 +675,34 @@ jobs:
           test "$(realpath "$DEV")" = "$GITHUB_WORKSPACE/$DEV"
 
           REPO=$(yq -r '.image.repository' "$DEV")
+          CURRENT_TAG=$(yq -r '.image.tag' "$DEV")
           CURRENT=$(yq -r '.image.digest' "$DEV")
 
           [[ "$(yq -r '.environment' "$DEV")" == "dev" ]]
-          [[ "$IMAGE_REFERENCE" == "$REPO@$DIGEST" ]]
           [[ "$CURRENT" =~ ^sha256:[a-f0-9]{64}$ ]]
 
-          if [[ "$CURRENT" == "$DIGEST" ]]; then
-            echo "Development already uses the published digest"
+          # Only the placeholder or this service's own repository may be replaced.
+          [[ "$REPO" == "$NEW_REPO" || "$REPO" == "traefik/whoami" ]]
+
+          if [[ "$REPO" == "$NEW_REPO" && "$CURRENT_TAG" == "$TAG" && "$CURRENT" == "$DIGEST" ]]; then
+            echo "Development already uses the published image"
             exit 0
           fi
 
-          sed -i "s|^  digest: $CURRENT$|  digest: $DIGEST|" "$DEV"
+          # Each line must exist exactly once before it is changed.
+          for key in repository tag digest; do
+            test "$(grep -c "^  $key: " "$DEV")" = "1"
+          done
+
+          sed -i \
+            -e "s|^  repository: .*$|  repository: $NEW_REPO|" \
+            -e "s|^  tag: .*$|  tag: $TAG|" \
+            -e "s|^  digest: .*$|  digest: $DIGEST|" \
+            "$DEV"
 
           test "$(git diff --name-only)" = "$DEV"
-          test "$(git diff --numstat)" = "$(printf '1\t1\t%s' "$DEV")"
+          test "$(yq -r '.image.repository' "$DEV")" = "$NEW_REPO"
+          test "$(yq -r '.image.tag' "$DEV")" = "$TAG"
           test "$(yq -r '.image.digest' "$DEV")" = "$DIGEST"
 
           git diff --check
