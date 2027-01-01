@@ -16,6 +16,9 @@ A developer asks for a service. The front door turns that request into the files
 
 Service names: 3 to 30 characters, lowercase letters, numbers and hyphens, starting with a letter, no double hyphens. Names that are already in use are refused (`root`, `cert-manager`, `traefik`, `monitoring`, `external-dns`, `argocd`, `default`, `kube-system`, `golden-path`, `golden-path-gitops`, and the template repositories).
 
+![Service created via front door](evidence/fulldemo/fulldemo-01.png)
+![Service created via front door](evidence/fulldemo/fulldemo-02.png)
+
 ## What it creates
 
 | Step | What happens | When it runs |
@@ -36,8 +39,24 @@ A **Worker** gets the same files, but the shared chart deploys only a Deployment
 
 1. **Merge the gitops PR.** Argo CD deploys `<service>-dev` and `<service>-prod`. The first image is a placeholder (`traefik/whoami`), so a web service answers over HTTPS straight away. It answers 200 on `/healthz` and `/readyz`, so the probes pass.
 2. **Merge the Terraform PRs to `develop`, then promote.** Nothing is created in AWS until a change reaches `main`, because the apply runs on a push to `main` only. A promotion PR from `develop` to `main` needs a second reader. The pipeline then creates the ECR repository, the publish role and any bucket or queue.
+
+
+
 3. **Push to `main` in the service repo.** The build tests, scans, builds and signs the image (Cosign, keyless) and pushes it to ECR. A job then opens a PR on the gitops repo that changes the **dev** digest. A person reviews and merges it.
+
+
+
+![Service created via front door](evidence/fulldemo/fulldemo-11.png)
+![Service created via front door](evidence/fulldemo/fulldemo-16.png)
+![Service created via front door](evidence/fulldemo/fulldemo-18.png)
+
+
+
 4. **Promote to prod with a reviewed PR** on the gitops repo that sets the same tag and digest in `services/<service>/prod/values.yaml`. Prod never changes by itself.
+
+![Service created via front door](evidence/fulldemo/fulldemo-21.png)
+![Service created via front door](evidence/fulldemo/fulldemo-04.png)
+![Service created via front door](evidence/fulldemo/fulldemo-05.png)
 
 The image is deployed by digest. The tag is only there so a person can trace it back to a commit.
 
